@@ -209,6 +209,10 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
             </div>
           </div>
 
+          <p className="text-[11px] text-slate-400 -mt-1.5">
+            填写「期初库存」会自动记为「期初盘点」流水并初始化库存，不计入采购入库与应付账款。
+          </p>
+
           {/* 渐进式披露：更多选项 */}
           <div className="border-t border-[#ECEEF2] pt-3">
             <button

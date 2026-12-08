@@ -368,9 +368,14 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     try {
       const payloadLines = lines.map((l) => {
         if (mode === 'ADJUST') {
+          const parsedCost = l.unitPrice.trim() !== '' ? Number(l.unitPrice) : undefined;
           return {
             item_id: l.item.id,
             actual_qty: Number(l.actualQty) || 0,
+            unit_price:
+              parsedCost !== undefined && !Number.isNaN(parsedCost) && parsedCost >= 0
+                ? parsedCost
+                : undefined,
           };
         }
         if (mode === 'TRANSFER') {
@@ -606,13 +611,17 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
 
               <div className={mode === 'ADJUST' || mode === 'TRANSFER' ? 'sm:col-span-2' : ''}>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  单据备注
+                  {mode === 'ADJUST' ? '盘点说明 / 备注' : '单据备注'}
                 </label>
                 <input
                   type="text"
                   value={orderNote}
                   onChange={(e) => setOrderNote(e.target.value)}
-                  placeholder="物流车牌、送货地址或盘点说明（可选）"
+                  placeholder={
+                    mode === 'ADJUST'
+                      ? '如：首次上线期初盘点、月底核库（不计入采购应付）'
+                      : '物流车牌、送货地址或盘点说明（可选）'
+                  }
                   className="field-input w-full px-3 py-2 text-xs placeholder:text-slate-400"
                 />
               </div>
@@ -796,26 +805,43 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                             </select>
                           </div>
                         ) : mode === 'ADJUST' ? (
-                          <div className="grid grid-cols-2 gap-2.5 items-end">
-                            <div>
-                              <label className="block text-[11px] text-slate-500 mb-1">
-                                实际盘点数 ({line.item.unit})
-                              </label>
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                value={line.actualQty}
-                                onChange={(e) =>
-                                  updateLine(line.uid, { actualQty: e.target.value })
-                                }
-                                className="field-input w-full px-2.5 py-2 text-right font-mono tabular-nums text-sm"
-                              />
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div>
+                                <label className="block text-[11px] text-slate-500 mb-1">
+                                  实际盘点数 ({line.item.unit})
+                                </label>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={line.actualQty}
+                                  onChange={(e) =>
+                                    updateLine(line.uid, { actualQty: e.target.value })
+                                  }
+                                  className="field-input w-full px-2.5 py-2 text-right font-mono tabular-nums text-sm"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-slate-500 mb-1">
+                                  成本单价 (¥)
+                                </label>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={line.unitPrice}
+                                  onChange={(e) =>
+                                    updateLine(line.uid, { unitPrice: e.target.value })
+                                  }
+                                  className="field-input w-full px-2.5 py-2 text-right font-mono tabular-nums text-sm"
+                                />
+                              </div>
                             </div>
-                            <div className="rounded-lg bg-[#F6F7F9] ring-1 ring-inset ring-slate-900/5 px-2.5 py-2 text-right">
-                              <div className="text-[10px] text-slate-400">盈亏差额</div>
-                              <div
-                                className={`font-mono tabular-nums text-sm font-semibold ${
+                            <div className="flex items-center justify-between rounded-lg bg-[#F6F7F9] ring-1 ring-inset ring-slate-900/5 px-2.5 py-1.5 text-xs">
+                              <span className="text-slate-500">盈亏差额</span>
+                              <span
+                                className={`font-mono tabular-nums font-semibold ${
                                   diff > 0
                                     ? 'text-emerald-700'
                                     : diff < 0
@@ -825,7 +851,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                               >
                                 {diff > 0 ? `+${formatNumber(diff)}` : formatNumber(diff)}{' '}
                                 {line.item.unit}
-                              </div>
+                              </span>
                             </div>
                           </div>
                         ) : (
@@ -887,6 +913,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                         ) : mode === 'ADJUST' ? (
                           <>
                             <th className="px-2.5 py-3 text-right font-medium w-28">实际盘点数</th>
+                            <th className="px-2.5 py-3 text-right font-medium w-28">成本单价</th>
                             <th className="px-2.5 py-3 text-right font-medium w-24">盈亏差额</th>
                           </>
                         ) : (
@@ -959,6 +986,33 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                                     value={line.actualQty}
                                     onChange={(e) =>
                                       updateLine(line.uid, { actualQty: e.target.value })
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        const pEl = priceRefs.current[line.uid];
+                                        if (pEl) {
+                                          pEl.focus();
+                                          pEl.select();
+                                        } else {
+                                          focusSearchBox();
+                                        }
+                                      }
+                                    }}
+                                    className="field-input w-full px-2 py-1 text-right font-mono tabular-nums text-xs"
+                                  />
+                                </td>
+                                <td className="px-2.5 py-3">
+                                  <input
+                                    ref={(el) => {
+                                      priceRefs.current[line.uid] = el;
+                                    }}
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={line.unitPrice}
+                                    onChange={(e) =>
+                                      updateLine(line.uid, { unitPrice: e.target.value })
                                     }
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter') {

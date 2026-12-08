@@ -185,23 +185,23 @@ export class StockService {
 
       const initialQty = round4(input.initial_qty ?? 0);
       if (initialQty > 0) {
-        // 期初库存必须走单据与流水事务，严禁直接覆盖
-        const orderNo = this.repos.orders.getNextOrderNo('IN');
+        // 期初库存必须走盘点调整单据与流水事务，严禁直接覆盖或混入采购入库单
+        const orderNo = this.repos.orders.getNextOrderNo('ADJUST');
         const lineAmount = round2(initialQty * created.cost_price);
         const order = this.repos.orders.create({
           order_no: orderNo,
-          order_type: 'IN',
+          order_type: 'ADJUST',
           partner_id: null,
-          partner_name: '期初建档',
+          partner_name: '期初盘点',
           total_amount: lineAmount,
-          paid_amount: lineAmount,
-          payment_status: 'PAID',
-          note: `建档期初入库：${created.name}`,
+          paid_amount: 0,
+          payment_status: 'NONE',
+          note: `期初盘点上账：${created.name}`,
         });
         this.repos.movements.create({
           order_id: order.id,
           item_id: created.id,
-          move_type: 'IN',
+          move_type: 'ADJUST',
           qty_change: initialQty,
           balance_after: initialQty,
           unit_price: created.cost_price,
@@ -209,8 +209,8 @@ export class StockService {
           line_amount: lineAmount,
           location_id: created.location_id,
           batch_no: '期初',
-          partner_name: '期初建档',
-          note: '商品新建期初库存',
+          partner_name: '期初盘点',
+          note: '商品建档期初盘点',
         });
         this.repos.items.updateStockSnapshot(created.id, initialQty);
         return this.repos.items.findById(created.id)!;
@@ -422,7 +422,11 @@ export class StockService {
             );
           }
 
-          const unitPrice = item.cost_price;
+          const hasCostOverride = line.unit_price !== undefined;
+          const nextCost = hasCostOverride
+            ? round2(Math.max(0, line.unit_price!))
+            : item.cost_price;
+          const unitPrice = nextCost;
           const lineAmount = round2(Math.abs(qtyChange) * unitPrice);
           computedTotal = round2(computedTotal + lineAmount);
 
@@ -433,18 +437,22 @@ export class StockService {
             qty_change: qtyChange,
             balance_after: newQty,
             unit_price: unitPrice,
-            cost_snapshot: item.cost_price,
+            cost_snapshot: nextCost,
             line_amount: lineAmount,
             location_id: item.location_id,
             batch_no: (line.batch_no ?? '').trim(),
-            partner_name: partnerName || '库存盘点',
+            partner_name: partnerName || '期初/库存盘点',
             note:
               (line.note ?? '').trim() ||
               `盘点调整：${item.current_qty} -> ${newQty} ${item.unit}`,
             created_at: input.created_at,
           });
 
-          this.repos.items.updateStockSnapshot(item.id, newQty);
+          this.repos.items.updateStockSnapshot(
+            item.id,
+            newQty,
+            hasCostOverride ? nextCost : undefined
+          );
         } else if (input.order_type === 'TRANSFER') {
           const targetLocId = line.target_location_id ?? line.location_id;
           if (!targetLocId) {

@@ -274,11 +274,62 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     assert.ok(fs.existsSync(path.join(dbManager.backupsDir, backupFile)));
     assert.equal(repos.items.findAll().length, itemsCountBefore);
 
-    // 5. 验证 API 层的备份导出接口返回合法 SQLite 流
+    // 5. 验证 API 层的鉴权门禁与备份导出接口返回合法 SQLite 流
     const api = createApiApp(dbManager);
-    const res = await api.request('/backup/export');
+    const unauthRes = await api.request('/backup/export');
+    assert.equal(unauthRes.status, 401);
+
+    const setupRes = await api.request('/auth/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'test-pass-1234' }),
+    });
+    assert.equal(setupRes.status, 201);
+    const setupBody = (await setupRes.json()) as { token: string };
+
+    const res = await api.request('/backup/export', {
+      headers: { Authorization: `Bearer ${setupBody.token}` },
+    });
     assert.equal(res.status, 200);
     const exportedBuf = Buffer.from(await res.arrayBuffer());
     assert.equal(exportedBuf.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
+  });
+
+  it('建档期初库存走期初盘点 (ADJUST) 而非采购入库，且盘点支持校准成本单价', () => {
+    const inOrdersBefore = repos.orders.findAll({ orderType: 'IN' }).length;
+
+    const item = stockService.createItem({
+      name: '五常稻花香大米',
+      unit: '袋',
+      cost_price: 85,
+      sale_price: 118,
+      initial_qty: 20,
+    });
+
+    assert.equal(item.current_qty, 20);
+    assert.equal(item.cost_price, 85);
+
+    // 不应增加采购入库单
+    assert.equal(repos.orders.findAll({ orderType: 'IN' }).length, inOrdersBefore);
+
+    // 应生成一条 ADJUST 期初盘点单，且无采购付款状态
+    const adjOrders = repos.orders.findAll({ orderType: 'ADJUST', q: '五常稻花香大米' });
+    assert.ok(adjOrders.length >= 1);
+    assert.equal(adjOrders[0].order_type, 'ADJUST');
+    assert.equal(adjOrders[0].payment_status, 'NONE');
+    assert.equal(adjOrders[0].paid_amount, 0);
+
+    // 盘点调整支持校准实盘数量与初始成本价
+    const calibrated = stockService.createOrder({
+      order_type: 'ADJUST',
+      note: '首次上线期初盘点',
+      lines: [{ item_id: item.id, actual_qty: 25, unit_price: 88 }],
+    });
+    assert.equal(calibrated.order_type, 'ADJUST');
+    assert.equal(calibrated.payment_status, 'NONE');
+
+    const reloaded = repos.items.findById(item.id)!;
+    assert.equal(reloaded.current_qty, 25);
+    assert.equal(reloaded.cost_price, 88);
   });
 });

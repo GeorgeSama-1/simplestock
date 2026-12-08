@@ -595,12 +595,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <div className="flex flex-1 flex-col items-center justify-center py-12 text-center px-4">
               <ClipboardList className="h-7 w-7 text-slate-300 mb-2" strokeWidth={1.65} />
               <p className="text-sm font-medium text-slate-600">暂无出入库单据</p>
+              <p className="mt-1 text-xs text-slate-400">
+                首次上线请先通过「期初盘点」录入货架现有库存，日常新进货再走「采购入库」
+              </p>
               <button
                 type="button"
-                onClick={() => onStartOrder('IN')}
+                onClick={() => onStartOrder('ADJUST')}
                 className="btn-primary mt-3.5 rounded-lg px-4 py-2 text-xs font-medium cursor-pointer"
               >
-                录入第一笔入库单
+                录入首次期初盘点
               </button>
             </div>
           ) : (
