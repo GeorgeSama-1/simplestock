@@ -1,6 +1,8 @@
 import {
   ArrowRight,
+  ArrowUpDown,
   Building2,
+  CornerDownLeft,
   EyeOff,
   FilePlus2,
   Package,
@@ -327,9 +329,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
         <div className="flex items-center justify-between border-t border-[#ECEEF2] bg-[#F9FAFB] px-4 py-2 text-[11px] text-slate-500">
           <div className="flex items-center gap-2">
-            <span>↑↓ 选择</span>
+            <span className="inline-flex items-center gap-1">
+              <ArrowUpDown className="h-3 w-3 text-slate-400" />
+              选择
+            </span>
             <span className="text-slate-300">·</span>
-            <span>Enter 确认</span>
+            <span className="inline-flex items-center gap-1">
+              <CornerDownLeft className="h-3 w-3 text-slate-400" />
+              确认
+            </span>
             <span className="text-slate-300">·</span>
             <span>Esc 关闭</span>
           </div>

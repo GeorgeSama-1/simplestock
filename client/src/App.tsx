@@ -1,21 +1,24 @@
 import {
+  Box,
   Boxes,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Ellipsis,
   Eye,
   EyeOff,
   FilePlus2,
   History,
   LayoutDashboard,
+  Lock,
   Menu,
-  MoreHorizontal,
   Search,
   Settings,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
-import { api } from './api';
+import { api, setAuthToken, setUnauthorizedHandler, type AuthMode } from './api';
+import { AuthGate } from './components/AuthGate';
 import { CommandPalette } from './components/CommandPalette';
 import { OrderPrintModal } from './components/OrderPrintModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -61,6 +64,10 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export default function App() {
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authMode, setAuthMode] = useState<AuthMode>('db');
+  const [authenticated, setAuthenticated] = useState(false);
+
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -79,6 +86,29 @@ export default function App() {
   const [ordersPartnerId, setOrdersPartnerId] = useState<number | null>(null);
   const [printOrder, setPrintOrder] = useState<StockOrderDetail | null>(null);
 
+  const checkAuthStatus = useCallback(async () => {
+    try {
+      const status = await api.getAuthStatus();
+      setAuthMode(status.mode);
+      setAuthenticated(status.authenticated);
+    } catch {
+      setAuthenticated(false);
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthenticated(false);
+      setCmdOpen(false);
+      setPrintOrder(null);
+      void checkAuthStatus();
+    });
+    void checkAuthStatus();
+    return () => setUnauthorizedHandler(null);
+  }, [checkAuthStatus]);
+
   const loadSettings = useCallback(async () => {
     try {
       const s = await api.getSettings();
@@ -89,11 +119,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void loadSettings();
-  }, [loadSettings]);
+    if (authenticated) {
+      void loadSettings();
+    }
+  }, [authenticated, loadSettings]);
 
-  // 全局 Ctrl+K / Cmd+K 快捷命令面板
+  // 全局 Ctrl+K / Cmd+K 快捷命令面板（仅解锁后响应）
   useEffect(() => {
+    if (!authenticated) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
@@ -102,7 +135,21 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [authenticated]);
+
+  const handleLockApp = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // ignore logout network error
+    }
+    setAuthToken(null);
+    setAuthenticated(false);
+    setCmdOpen(false);
+    setPrintOrder(null);
+    setMobileMenuOpen(false);
+    void checkAuthStatus();
+  };
 
   const navigate = (tab: NavTab) => {
     setActiveTab(tab);
@@ -144,6 +191,27 @@ export default function App() {
   const currentNavMeta = NAV_ITEMS.find((n) => n.id === activeTab)!;
   const isSecondaryMobileTab = !MOBILE_PRIMARY_TABS.includes(activeTab);
 
+  if (authChecking) {
+    return (
+      <div className="min-h-dvh w-full bg-[#F6F7F9] flex items-center justify-center">
+        <div className="text-xs text-slate-400">正在检查访问权限...</div>
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <AuthGate
+        mode={authMode}
+        onAuthenticated={(token, nextMode) => {
+          setAuthToken(token);
+          setAuthMode(nextMode);
+          setAuthenticated(true);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[#F6F7F9] text-[#111318]">
       {/* PC 左侧可折叠窄导航栏（严格 6 项） */}
@@ -156,12 +224,7 @@ export default function App() {
           {!sidebarCollapsed && (
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-b from-[#232833] to-[#111318] text-white shadow-[0_1px_2px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.16)]">
-                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z" />
-                  <path d="M12 12 4 7.5" />
-                  <path d="M12 12l8-4.5" />
-                  <path d="M12 12v9" />
-                </svg>
+                <Box className="h-4 w-4" strokeWidth={2.1} />
               </div>
               <span className="text-[14px] font-semibold tracking-[-0.02em] text-[#111318] truncate">
                 极简进销存
@@ -231,12 +294,7 @@ export default function App() {
             <div className="flex h-13 items-center justify-between border-b border-[#ECEEF2] px-4">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-b from-[#232833] to-[#111318] text-white shadow-sm">
-                  <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z" />
-                    <path d="M12 12 4 7.5" />
-                    <path d="M12 12l8-4.5" />
-                    <path d="M12 12v9" />
-                  </svg>
+                  <Box className="h-4 w-4" strokeWidth={2.1} />
                 </div>
                 <span className="text-sm font-semibold tracking-[-0.02em] text-[#111318]">
                   极简进销存
@@ -342,6 +400,17 @@ export default function App() {
             </button>
 
             <PWAInstallButton />
+
+            <button
+              type="button"
+              onClick={() => void handleLockApp()}
+              title="锁定系统并返回密码门禁"
+              aria-label="锁定系统"
+              className="btn-secondary inline-flex h-9 sm:h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap cursor-pointer"
+            >
+              <Lock className="h-3.5 w-3.5 text-slate-500" />
+              <span className="hidden lg:inline">锁定</span>
+            </button>
           </div>
         </header>
 
@@ -401,6 +470,8 @@ export default function App() {
             {activeTab === 'settings' && (
               <SettingsPage
                 privacyMode={privacyMode}
+                authMode={authMode}
+                onAuthTokenRefreshed={(token) => setAuthToken(token)}
                 onSettingsUpdated={(s) => setSettings(s)}
                 onDatabaseRestored={() => {
                   void loadSettings();
@@ -447,7 +518,7 @@ export default function App() {
             {isSecondaryMobileTab && (
               <span className="absolute top-0 h-[2px] w-7 rounded-b-full bg-[#111318]" />
             )}
-            <MoreHorizontal className="h-4.5 w-4.5" />
+            <Ellipsis className="h-4.5 w-4.5" />
             <span>{isSecondaryMobileTab ? currentNavMeta.shortLabel : '更多'}</span>
           </button>
         </nav>

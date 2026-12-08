@@ -5,8 +5,10 @@ import {
   FileText,
   Plus,
   Printer,
+  ReceiptText,
   Search,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
@@ -227,19 +229,31 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('orders')}
-            className={`rounded-[7px] px-4 py-1.5 font-medium transition-all cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-[7px] px-4 py-1.5 font-medium transition-all cursor-pointer ${
               subTab === 'orders' ? 'segmented-btn-active' : 'segmented-btn-idle'
             }`}
           >
+            <ReceiptText
+              className={`h-3.5 w-3.5 shrink-0 ${
+                subTab === 'orders' ? 'text-[#111318]' : 'text-slate-400'
+              }`}
+              strokeWidth={1.9}
+            />
             单据列表
           </button>
           <button
             type="button"
             onClick={() => setSubTab('partners')}
-            className={`rounded-[7px] px-4 py-1.5 font-medium transition-all cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-[7px] px-4 py-1.5 font-medium transition-all cursor-pointer ${
               subTab === 'partners' ? 'segmented-btn-active' : 'segmented-btn-idle'
             }`}
           >
+            <Users
+              className={`h-3.5 w-3.5 shrink-0 ${
+                subTab === 'partners' ? 'text-[#111318]' : 'text-slate-400'
+              }`}
+              strokeWidth={1.9}
+            />
             客户与供应商
           </button>
         </div>

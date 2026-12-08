@@ -1,10 +1,14 @@
 import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
   CheckCircle2,
   PanelRightClose,
   PanelRightOpen,
   Plus,
   Printer,
   Search,
+  SlidersHorizontal,
   Trash2,
   UserPlus,
 } from 'lucide-react';
@@ -422,24 +426,33 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         <div className="segmented-track grid grid-cols-4 w-full sm:w-auto sm:inline-flex text-xs">
           {(
             [
-              { key: 'OUT', shortLabel: '出库', label: '出库销售 (OUT)' },
-              { key: 'IN', shortLabel: '入库', label: '入库采购 (IN)' },
-              { key: 'ADJUST', shortLabel: '盘点', label: '盘点调整 (ADJUST)' },
-              { key: 'TRANSFER', shortLabel: '移库', label: '移库 (TRANSFER)' },
+              { key: 'OUT', shortLabel: '出库', label: '出库销售 (OUT)', icon: ArrowUpRight },
+              { key: 'IN', shortLabel: '入库', label: '入库采购 (IN)', icon: ArrowDownLeft },
+              { key: 'ADJUST', shortLabel: '盘点', label: '盘点调整 (ADJUST)', icon: SlidersHorizontal },
+              { key: 'TRANSFER', shortLabel: '移库', label: '移库 (TRANSFER)', icon: ArrowLeftRight },
             ] as const
-          ).map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              onClick={() => handleSwitchMode(t.key)}
-              className={`rounded-[7px] px-2.5 sm:px-3.5 py-1.5 font-medium transition-all whitespace-nowrap text-center cursor-pointer ${
-                mode === t.key ? 'segmented-btn-active' : 'segmented-btn-idle'
-              }`}
-            >
-              <span className="sm:hidden">{t.shortLabel}</span>
-              <span className="hidden sm:inline">{t.label}</span>
-            </button>
-          ))}
+          ).map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => handleSwitchMode(t.key)}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-[7px] px-2 sm:px-3.5 py-1.5 font-medium transition-all whitespace-nowrap text-center cursor-pointer ${
+                  mode === t.key ? 'segmented-btn-active' : 'segmented-btn-idle'
+                }`}
+              >
+                <Icon
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    mode === t.key ? 'text-[#111318]' : 'text-slate-400'
+                  }`}
+                  strokeWidth={1.9}
+                />
+                <span className="sm:hidden">{t.shortLabel}</span>
+                <span className="hidden sm:inline">{t.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex items-center justify-between sm:justify-end gap-2">

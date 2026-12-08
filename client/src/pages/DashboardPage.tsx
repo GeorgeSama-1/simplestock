@@ -1,11 +1,20 @@
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowRight,
   ArrowUpRight,
+  BarChart3,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
+  Clock,
+  Package,
   Plus,
+  ReceiptText,
   RefreshCw,
+  TrendingUp,
+  Wallet,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
@@ -136,6 +145,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       <section className="surface-card overflow-hidden">
         <div className="surface-header flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2.5">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+            <TrendingUp className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
             <h2 className="text-sm font-semibold text-[#111318] whitespace-nowrap">
               今日销售与成本利润
             </h2>
@@ -323,8 +333,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {/* 顶部 4 张极简指标卡（手机端 2x2 紧凑网格，桌面端 4 列） */}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <div className="surface-card p-3.5 sm:p-5 flex flex-col justify-between">
-          <div className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">
-            在管商品 / 库存
+          <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-medium text-slate-500">
+            <span className="truncate">在管商品 / 库存</span>
+            <Package className="h-3.5 w-3.5 text-slate-400 shrink-0" strokeWidth={1.85} />
           </div>
           <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
             <span className="font-mono tabular-nums text-xl sm:text-[26px] leading-none font-semibold tracking-[-0.03em] text-[#111318]">
@@ -346,10 +357,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div className="surface-card p-3.5 sm:p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-medium text-slate-500">
             <span className="truncate">库存总货值</span>
-            {privacyMode && (
+            {privacyMode ? (
               <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 shrink-0">
                 防窥
               </span>
+            ) : (
+              <Wallet className="h-3.5 w-3.5 text-slate-400 shrink-0" strokeWidth={1.85} />
             )}
           </div>
           <div className="mt-2.5 font-mono tabular-nums text-xl sm:text-[26px] leading-none font-semibold tracking-[-0.03em] text-[#111318] truncate">
@@ -362,7 +375,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
         <div className="surface-card p-3.5 sm:p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-medium text-slate-500">
-            <span className="truncate">本月销售额</span>
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <BarChart3 className="h-3.5 w-3.5 text-slate-400 shrink-0" strokeWidth={1.85} />
+              <span className="truncate">本月销售额</span>
+            </span>
             <span className="font-mono tabular-nums text-[10px] sm:text-[11px] text-slate-400 shrink-0">
               {stats.monthly_out_orders} 单
             </span>
@@ -381,7 +397,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div className="surface-card p-3.5 sm:p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-medium text-slate-500">
-              <span className="truncate">往来挂账</span>
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <ReceiptText className="h-3.5 w-3.5 text-slate-400 shrink-0" strokeWidth={1.85} />
+                <span className="truncate">往来挂账</span>
+              </span>
               <button
                 type="button"
                 onClick={onGoUnpaidOrders}
@@ -408,11 +427,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <button
               type="button"
               onClick={onGoInventoryAlert}
-              className={`font-mono tabular-nums font-medium hover:underline cursor-pointer ${
+              className={`inline-flex items-center gap-0.5 font-mono tabular-nums font-medium hover:underline cursor-pointer ${
                 stats.alert_count > 0 ? 'text-amber-700' : 'text-slate-500'
               }`}
             >
-              {stats.alert_count} 项 →
+              {stats.alert_count} 项 <ArrowRight className="h-3 w-3" />
             </button>
           </div>
         </div>
@@ -424,6 +443,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <section className="surface-card overflow-hidden flex flex-col">
           <div className="surface-header flex items-center justify-between px-4 sm:px-5 py-3">
             <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" strokeWidth={1.85} />
               <h2 className="text-sm font-semibold text-[#111318]">低库存预警清单</h2>
               <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600">
                 {data!.lowStockItems.length}
@@ -432,14 +452,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <button
               type="button"
               onClick={onGoInventoryAlert}
-              className="text-xs font-medium text-slate-500 hover:text-[#111318] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-500 hover:text-[#111318] transition-colors cursor-pointer"
             >
-              查看全部 →
+              查看全部 <ArrowRight className="h-3 w-3" />
             </button>
           </div>
 
           {data!.lowStockItems.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center py-12 text-center px-4">
+              <CheckCircle2 className="h-7 w-7 text-emerald-500/75 mb-2" strokeWidth={1.65} />
               <p className="text-sm font-medium text-slate-600">当前无缺货或低库存商品</p>
               <p className="mt-1 text-xs text-slate-400">
                 在商品档案中设置「低库存预警值」后，低于阈值会自动出现在此清单
@@ -557,18 +578,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {/* 右侧：最近 10 笔出入库单据 */}
         <section className="surface-card overflow-hidden flex flex-col">
           <div className="surface-header flex items-center justify-between px-4 sm:px-5 py-3">
-            <h2 className="text-sm font-semibold text-[#111318]">最近 10 笔出入库单据</h2>
+            <div className="flex items-center gap-2">
+              <Clock className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
+              <h2 className="text-sm font-semibold text-[#111318]">最近 10 笔出入库单据</h2>
+            </div>
             <button
               type="button"
               onClick={onGoUnpaidOrders}
-              className="text-xs font-medium text-slate-500 hover:text-[#111318] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-500 hover:text-[#111318] transition-colors cursor-pointer"
             >
-              单据管理 →
+              单据管理 <ArrowRight className="h-3 w-3" />
             </button>
           </div>
 
           {data!.recentOrders.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center py-12 text-center px-4">
+              <ClipboardList className="h-7 w-7 text-slate-300 mb-2" strokeWidth={1.65} />
               <p className="text-sm font-medium text-slate-600">暂无出入库单据</p>
               <button
                 type="button"

@@ -46,7 +46,9 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
     return () => clearTimeout(t);
   }, [loadMovements]);
 
-  const handleExportXlsx = () => {
+  const [exporting, setExporting] = useState(false);
+
+  const handleExportXlsx = async () => {
     const sp = new URLSearchParams();
     if (query) sp.set('q', query);
     if (moveType !== 'ALL') sp.set('moveType', moveType);
@@ -55,10 +57,14 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
     if (endDate) sp.set('endDate', endDate);
     if (privacyMode) sp.set('hideCost', '1');
     const url = `/api/movements/export.xlsx?${sp.toString()}`;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = '';
-    a.click();
+    setExporting(true);
+    try {
+      await api.downloadFile(url, 'stock-ledger.xlsx');
+    } catch {
+      // 401 handled globally by unauthorizedHandler
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -74,11 +80,12 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
         </div>
         <button
           type="button"
-          onClick={handleExportXlsx}
-          className="btn-secondary inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs whitespace-nowrap"
+          disabled={exporting}
+          onClick={() => void handleExportXlsx()}
+          className="btn-secondary inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs whitespace-nowrap disabled:opacity-50 cursor-pointer"
         >
           <Download className="h-3.5 w-3.5 text-slate-500" />
-          导出当前流水 (.xlsx)
+          {exporting ? '正在导出...' : '导出当前流水 (.xlsx)'}
         </button>
       </div>
 

@@ -1,22 +1,28 @@
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   CheckCircle2,
   Database,
   Download,
   FileSpreadsheet,
+  MapPin,
   Plus,
+  ShieldCheck,
+  Store,
   Trash2,
   Upload,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { api } from '../api';
+import { api, type AuthMode } from '../api';
 import type { AppSettings, Location } from '../types';
 
 interface SettingsPageProps {
   privacyMode: boolean;
+  authMode: AuthMode;
+  onAuthTokenRefreshed: (token: string) => void;
   onSettingsUpdated: (settings: AppSettings) => void;
   onDatabaseRestored: () => void;
 }
@@ -40,6 +46,8 @@ interface ParsedImportRow {
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   privacyMode,
+  authMode,
+  onAuthTokenRefreshed,
   onSettingsUpdated,
   onDatabaseRestored,
 }) => {
@@ -72,6 +80,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [pendingDbFile, setPendingDbFile] = useState<File | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [restoreMsg, setRestoreMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+
+  // 访问密码修改（仅数据库模式）
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changingPwd, setChangingPwd] = useState(false);
+  const [pwdMsg, setPwdMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadAll = useCallback(async () => {
     const [settings, locs] = await Promise.all([api.getSettings(), api.getLocations()]);
@@ -208,11 +224,48 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
-  const handleDownloadBackup = () => {
-    const a = document.createElement('a');
-    a.href = '/api/backup/export';
-    a.download = '';
-    a.click();
+  const handleDownloadFile = async (key: string, url: string, fallbackName: string) => {
+    setDownloadingKey(key);
+    try {
+      await api.downloadFile(url, fallbackName);
+    } catch (err) {
+      if (key === 'backup') {
+        setRestoreMsg({
+          type: 'err',
+          text: err instanceof Error ? err.message : '数据库导出失败',
+        });
+      } else {
+        setImportError(err instanceof Error ? err.message : '文件导出失败');
+      }
+    } finally {
+      setDownloadingKey(null);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdMsg(null);
+    if (newPassword.length < 4) {
+      setPwdMsg({ type: 'err', text: '新密码至少 4 位' });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwdMsg({ type: 'err', text: '两次输入的新密码不一致' });
+      return;
+    }
+    setChangingPwd(true);
+    try {
+      const res = await api.changePassword(currentPassword, newPassword);
+      onAuthTokenRefreshed(res.token);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwdMsg({ type: 'ok', text: '访问密码已更新，其他已登录设备将自动失效' });
+    } catch (err) {
+      setPwdMsg({ type: 'err', text: err instanceof Error ? err.message : '修改密码失败' });
+    } finally {
+      setChangingPwd(false);
+    }
   };
 
   const handleConfirmRestore = async () => {
@@ -251,7 +304,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {/* 1. 单据抬头与基础设置 */}
       <section className="surface-card overflow-hidden">
-        <div className="surface-header px-4 sm:px-5 py-3">
+        <div className="surface-header px-4 sm:px-5 py-3 flex items-center gap-2">
+          <Store className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
           <h2 className="text-sm font-semibold text-[#111318]">单据抬头与店铺信息</h2>
         </div>
         <form onSubmit={handleSaveSettings} className="p-4 sm:p-5 space-y-4">
@@ -314,7 +368,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {/* 2. 存放库区管理 */}
       <section className="surface-card overflow-hidden">
-        <div className="surface-header px-4 sm:px-5 py-3">
+        <div className="surface-header px-4 sm:px-5 py-3 flex items-center gap-2">
+          <MapPin className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
           <h2 className="text-sm font-semibold text-[#111318]">存放库区 / 堆位分区管理</h2>
         </div>
         <div className="p-4 sm:p-5 space-y-4">
@@ -407,14 +462,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
         <div className="p-4 sm:p-5 space-y-4">
           <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-2.5">
-            <a
-              href="/api/items/template.xlsx"
-              download
-              className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs whitespace-nowrap"
+            <button
+              type="button"
+              disabled={downloadingKey === 'template'}
+              onClick={() =>
+                void handleDownloadFile(
+                  'template',
+                  '/api/items/template.xlsx',
+                  'inventory-import-template.xlsx'
+                )
+              }
+              className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs whitespace-nowrap disabled:opacity-50 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5 text-slate-500" />
-              下载商品导入模板 (.xlsx)
-            </a>
+              {downloadingKey === 'template' ? '下载中...' : '下载商品导入模板 (.xlsx)'}
+            </button>
 
             <label className="btn-primary inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs whitespace-nowrap cursor-pointer">
               <Upload className="h-3.5 w-3.5" />
@@ -427,14 +489,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
             </label>
 
-            <a
-              href={`/api/items/export.xlsx${privacyMode ? '?hideCost=1' : ''}`}
-              download
-              className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs whitespace-nowrap sm:ml-auto"
+            <button
+              type="button"
+              disabled={downloadingKey === 'items'}
+              onClick={() =>
+                void handleDownloadFile(
+                  'items',
+                  `/api/items/export.xlsx${privacyMode ? '?hideCost=1' : ''}`,
+                  'inventory-export.xlsx'
+                )
+              }
+              className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs whitespace-nowrap sm:ml-auto disabled:opacity-50 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5 text-slate-500" />
-              导出全量库存台账 (.xlsx)
-            </a>
+              {downloadingKey === 'items' ? '导出中...' : '导出全量库存台账 (.xlsx)'}
+            </button>
           </div>
 
           {importError && (
@@ -533,9 +602,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* 4. 平滑迁移中心：本地 -> 服务器零损迁移 */}
       <section className="surface-card overflow-hidden">
         <div className="surface-header px-4 sm:px-5 py-3 flex items-center gap-2">
-          <Database className="h-4 w-4 text-slate-500 shrink-0" />
-          <h2 className="text-sm font-semibold text-[#111318]">
-            平滑迁移中心（本地 → 服务器零损迁移）
+          <Database className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
+          <h2 className="inline-flex items-center gap-1 text-sm font-semibold text-[#111318]">
+            <span>平滑迁移中心（本地</span>
+            <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+            <span>服务器零损迁移）</span>
           </h2>
         </div>
         <div className="p-4 sm:p-5 space-y-4">
@@ -570,11 +641,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-2.5 sm:gap-3">
             <button
               type="button"
-              onClick={handleDownloadBackup}
-              className="btn-primary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs whitespace-nowrap"
+              disabled={downloadingKey === 'backup'}
+              onClick={() =>
+                void handleDownloadFile('backup', '/api/backup/export', 'simple-inventory.db')
+              }
+              className="btn-primary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs whitespace-nowrap disabled:opacity-50 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
-              导出完整数据库 (.db)
+              {downloadingKey === 'backup' ? '正在生成快照...' : '导出完整数据库 (.db)'}
             </button>
 
             <label className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs whitespace-nowrap cursor-pointer">
@@ -625,6 +699,105 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </button>
               </div>
             </div>
+          )}
+        </div>
+      </section>
+
+      {/* 5. 访问密码门禁 */}
+      <section className="surface-card overflow-hidden">
+        <div className="surface-header px-4 sm:px-5 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-slate-500 shrink-0" />
+            <h2 className="text-sm font-semibold text-[#111318]">全站访问密码门禁</h2>
+          </div>
+          <span className="text-[11px] font-medium text-slate-500">
+            {authMode === 'env' ? '环境变量接管模式' : '数据库哈希模式'}
+          </span>
+        </div>
+        <div className="p-4 sm:p-5 space-y-4">
+          {authMode === 'env' ? (
+            <p className="text-xs leading-relaxed text-slate-600">
+              当前访问密码由服务器环境变量{' '}
+              <code className="rounded bg-[#F1F3F6] px-1.5 py-0.5 font-mono text-[11px] text-[#111318]">
+                ACCESS_PASSWORD
+              </code>{' '}
+              统一控制。如需修改，请直接更新服务器环境配置并重启服务。
+            </p>
+          ) : (
+            <form onSubmit={handleChangePassword} className="space-y-3.5">
+              <p className="text-xs leading-relaxed text-slate-500">
+                密码经服务端加盐哈希保存在数据库中；修改密码后，其他已登录会话将立即失效。
+              </p>
+
+              {pwdMsg && (
+                <div
+                  className={`rounded-lg px-3.5 py-2 text-xs ring-1 ring-inset ${
+                    pwdMsg.type === 'ok'
+                      ? 'bg-emerald-50 text-emerald-800 ring-emerald-600/20'
+                      : 'bg-rose-50 text-rose-700 ring-rose-600/15'
+                  }`}
+                >
+                  {pwdMsg.text}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    当前密码
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="输入当前密码"
+                    className="field-input w-full px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    新密码
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={4}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="至少 4 位"
+                    className="field-input w-full px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    确认新密码
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={4}
+                    autoComplete="new-password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    placeholder="再次输入新密码"
+                    className="field-input w-full px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={changingPwd}
+                  className="btn-primary rounded-lg px-4 py-2 text-xs disabled:opacity-50 cursor-pointer"
+                >
+                  {changingPwd ? '更新中...' : '更新访问密码'}
+                </button>
+              </div>
+            </form>
           )}
         </div>
       </section>

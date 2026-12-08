@@ -56,4 +56,46 @@ export class SettingsRepository {
       return this.getAll();
     });
   }
+
+  getAuthPasswordHash(): string | null {
+    const db = this.dbManager.getConnection();
+    const row = db
+      .prepare('SELECT value FROM app_settings WHERE key = ?')
+      .get('auth_password_hash') as { value: string } | undefined;
+    const val = row?.value?.trim();
+    return val ? val : null;
+  }
+
+  claimAuthPasswordHash(hash: string): boolean {
+    return this.dbManager.runInTransaction(() => {
+      const db = this.dbManager.getConnection();
+      const existing = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('auth_password_hash') as { value: string } | undefined;
+      if (existing?.value?.trim()) {
+        return false;
+      }
+      db.prepare(`
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES (?, ?, datetime('now', 'localtime'))
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = datetime('now', 'localtime')
+      `).run('auth_password_hash', hash);
+      return true;
+    });
+  }
+
+  setAuthPasswordHash(hash: string): void {
+    this.dbManager.runInTransaction(() => {
+      const db = this.dbManager.getConnection();
+      db.prepare(`
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES (?, ?, datetime('now', 'localtime'))
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = datetime('now', 'localtime')
+      `).run('auth_password_hash', hash);
+    });
+  }
 }

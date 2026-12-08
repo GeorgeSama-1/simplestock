@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { DatabaseManager } from '../db/database.ts';
 import { createRepositories } from '../repositories/index.ts';
 import type { OrderType, PartnerType, PaymentStatus } from '../repositories/types.ts';
+import { AuthService } from '../services/auth.service.ts';
 import { ExcelService } from '../services/excel.service.ts';
 import { AppError, StockService } from '../services/stock.service.ts';
 
@@ -131,14 +132,60 @@ const importBatchSchema = z.object({
     .max(2000),
 });
 
+const authSetupSchema = z.object({
+  password: z.string().min(4, '访问密码至少 4 位').max(128, '访问密码不能超过 128 位'),
+});
+
+const authLoginSchema = z.object({
+  password: z.string().min(1, '请输入访问密码').max(128, '密码长度超出限制'),
+});
+
+const authChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1, '请输入当前密码').max(128),
+  newPassword: z.string().min(4, '新密码至少 4 位').max(128, '新密码不能超过 128 位'),
+});
+
 function parsePositiveInt(raw: string | undefined): number | null {
   if (!raw) return null;
   const n = Number.parseInt(raw, 10);
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+function extractBearerToken(headerValue: string | undefined): string | undefined {
+  if (!headerValue) return undefined;
+  const match = /^Bearer\s+(.+)$/i.exec(headerValue.trim());
+  return match?.[1]?.trim() || undefined;
+}
+
+function getClientRateLimitKey(c: {
+  req: { header: (name: string) => string | undefined };
+  env: unknown;
+}): string {
+  const incoming = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)
+    ?.incoming;
+  const remoteAddr = incoming?.socket?.remoteAddress?.trim() || '';
+  const isLoopbackProxy =
+    !remoteAddr ||
+    remoteAddr === '127.0.0.1' ||
+    remoteAddr === '::1' ||
+    remoteAddr === '::ffff:127.0.0.1';
+
+  if (isLoopbackProxy) {
+    const forwarded = c.req.header('x-forwarded-for');
+    if (forwarded) {
+      const first = forwarded.split(',')[0]?.trim();
+      if (first) return first;
+    }
+    const realIp = c.req.header('x-real-ip')?.trim();
+    if (realIp) return realIp;
+  }
+
+  return remoteAddr || 'direct-client';
+}
+
 export function createApiApp(dbManager: DatabaseManager): Hono {
   const repos = createRepositories(dbManager);
+  const authService = new AuthService(repos.settings);
   const stockService = new StockService(dbManager, repos);
   const excelService = new ExcelService(repos, stockService);
 
@@ -152,7 +199,7 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
           code: err.code,
           details: err.details,
         },
-        err.statusCode as 400 | 404 | 409 | 500
+        err.statusCode as 400 | 401 | 403 | 404 | 409 | 429 | 500
       );
     }
     if (err instanceof z.ZodError) {
@@ -176,8 +223,61 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     );
   });
 
-  // 健康检查
+  // 健康检查（公开）
   api.get('/health', (c) => c.json({ ok: true, timestamp: new Date().toISOString() }));
+
+  // 0. 门禁认证接口（公开）
+  api.get('/auth/status', (c) => {
+    const mode = authService.getMode();
+    const token = extractBearerToken(c.req.header('authorization'));
+    const verified = authService.verifyToken(token);
+    return c.json({
+      mode,
+      configured: mode !== 'unconfigured',
+      authenticated: mode !== 'unconfigured' && verified.valid,
+    });
+  });
+
+  api.post('/auth/setup', async (c) => {
+    const body = authSetupSchema.parse(await c.req.json());
+    const result = authService.setupInitialPassword(body.password);
+    return c.json({ ok: true, token: result.token, mode: result.mode }, 201);
+  });
+
+  api.post('/auth/login', async (c) => {
+    const body = authLoginSchema.parse(await c.req.json());
+    const clientKey = getClientRateLimitKey(c);
+    const result = authService.login(body.password, clientKey);
+    return c.json({ ok: true, token: result.token, mode: result.mode });
+  });
+
+  // 强制全站 API 鉴权中间件：以下所有接口均需有效 Bearer 会话令牌
+  api.use('*', async (c, next) => {
+    const token = extractBearerToken(c.req.header('authorization'));
+    const verified = authService.verifyToken(token);
+    if (!verified.valid) {
+      return c.json(
+        {
+          error: '请先输入访问密码解锁系统',
+          code: 'UNAUTHORIZED',
+        },
+        401
+      );
+    }
+    await next();
+  });
+
+  api.post('/auth/logout', (c) => {
+    const token = extractBearerToken(c.req.header('authorization'));
+    authService.revokeToken(token);
+    return c.json({ ok: true });
+  });
+
+  api.post('/auth/change-password', async (c) => {
+    const body = authChangePasswordSchema.parse(await c.req.json());
+    const result = authService.changePassword(body.currentPassword, body.newPassword);
+    return c.json({ ok: true, token: result.token, mode: result.mode });
+  });
 
   // 1. 概览统计
   api.get('/dashboard', (c) => {

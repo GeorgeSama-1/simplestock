@@ -12,13 +12,56 @@ import type {
   StockOrderDetail,
 } from './types';
 
+export type AuthMode = 'env' | 'db' | 'unconfigured';
+
+export interface AuthStatus {
+  mode: AuthMode;
+  configured: boolean;
+  authenticated: boolean;
+}
+
+// 会话令牌仅存放在 JS 内存中，不写入 localStorage / sessionStorage
+let authToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function buildAuthHeaders(extra?: HeadersInit, skipJsonContentType = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (!skipJsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  if (extra) {
+    if (extra instanceof Headers) {
+      extra.forEach((v, k) => {
+        headers[k] = v;
+      });
+    } else if (Array.isArray(extra)) {
+      for (const [k, v] of extra) {
+        headers[k] = v;
+      }
+    } else {
+      Object.assign(headers, extra);
+    }
+  }
+  return headers;
+}
+
+const SKIP_401_LOGOUT_PATHS = ['/api/auth/login', '/api/auth/setup', '/api/auth/change-password'];
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(init?.headers || {}),
-    },
+    headers: buildAuthHeaders(init?.headers, init?.body instanceof FormData),
   });
 
   if (!res.ok) {
@@ -29,9 +72,62 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore json parse error
     }
+    if (res.status === 401 && !SKIP_401_LOGOUT_PATHS.some((p) => url.startsWith(p))) {
+      authToken = null;
+      unauthorizedHandler?.();
+    }
     throw new Error(message);
   }
   return res.json() as Promise<T>;
+}
+
+function extractDownloadFilename(disposition: string | null, fallback: string): string {
+  if (!disposition) return fallback;
+  const utf8Match = /filename\*=UTF-8''([^;\n]+)/i.exec(disposition);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]);
+    } catch {
+      // fallback below
+    }
+  }
+  const plainMatch = /filename="([^"]+)"/i.exec(disposition) || /filename=([^;\n]+)/i.exec(disposition);
+  return plainMatch?.[1]?.trim() || fallback;
+}
+
+async function downloadFile(url: string, fallbackFilename: string): Promise<void> {
+  const res = await fetch(url, {
+    headers: buildAuthHeaders(undefined, true),
+  });
+
+  if (!res.ok) {
+    let message = `下载失败 (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.error) message = data.error;
+    } catch {
+      // ignore json parse error
+    }
+    if (res.status === 401) {
+      authToken = null;
+      unauthorizedHandler?.();
+    }
+    throw new Error(message);
+  }
+
+  const blob = await res.blob();
+  const filename = extractDownloadFilename(res.headers.get('content-disposition'), fallbackFilename);
+  const blobUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  }
 }
 
 function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
@@ -46,6 +142,26 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
 }
 
 export const api = {
+  // Auth
+  getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
+  setupAuthPassword: (password: string) =>
+    request<{ ok: boolean; token: string; mode: AuthMode }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  login: (password: string) =>
+    request<{ ok: boolean; token: string; mode: AuthMode }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: boolean; token: string; mode: AuthMode }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  downloadFile,
+
   getDashboard: () => request<DashboardData>('/api/dashboard'),
 
   // Locations

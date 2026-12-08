@@ -9,5 +9,6 @@ services:
       - NODE_ENV=production
       - PORT=3000
       - DATA_DIR=/app/data
+      - ACCESS_PASSWORD=${ACCESS_PASSWORD:-}
     volumes:
       - ./data:/app/data
