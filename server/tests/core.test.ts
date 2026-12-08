@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { DatabaseManager } from '../src/db/database.ts';
+import { createRepositories } from '../src/repositories/index.ts';
+import { createApiApp } from '../src/routes/api.ts';
+import { AppError, StockService } from '../src/services/stock.service.ts';
+
+describe('Simple Inventory 核心事务、成本核算与迁移完整性测试', () => {
+  let tmpRoot: string;
+  let dbManager: DatabaseManager;
+  let repos: ReturnType<typeof createRepositories>;
+  let stockService: StockService;
+
+  before(() => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-inv-test-'));
+    dbManager = new DatabaseManager({ dataDir: tmpRoot });
+    repos = createRepositories(dbManager);
+    stockService = new StockService(dbManager, repos);
+  });
+
+  after(() => {
+    dbManager.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('冷启动仅创建「默认库区」，不自动写入演示商品', () => {
+    const locations = repos.locations.findAll();
+    assert.equal(locations.length, 1);
+    assert.equal(locations[0].name, '默认库区');
+
+    const items = repos.items.findAll();
+    assert.equal(items.length, 0);
+  });
+
+  it('自动生成短编码 SP-0001 与中文全拼/首字母索引', () => {
+    const item = stockService.createItem({
+      name: '东北黄米',
+      unit: '袋',
+      spec: '25kg/袋',
+      cost_price: 100,
+      sale_price: 140,
+    });
+
+    assert.equal(item.sku_code, 'SP-0001');
+    assert.equal(item.pinyin_full, 'dongbeihuangmi');
+    assert.equal(item.pinyin_initials, 'dbhm');
+
+    const byInitials = repos.items.findAll({ q: 'dbhm' });
+    assert.equal(byInitials.length, 1);
+    assert.equal(byInitials[0].id, item.id);
+
+    const byFull = repos.items.findAll({ q: 'huangmi' });
+    assert.equal(byFull.length, 1);
+  });
+
+  it('采购入库自动按移动加权平均更新成本价', () => {
+    const item = stockService.createItem({
+      name: '宁夏枸杞',
+      unit: '箱',
+      cost_price: 0,
+      sale_price: 260,
+    });
+
+    // 第 1 次入库：原有库存 0 -> 直接采用本次单价 100
+    stockService.createOrder({
+      order_type: 'IN',
+      partner_name: '宁夏源头供货商',
+      lines: [{ item_id: item.id, qty: 10, unit_price: 100 }],
+    });
+
+    let updated = repos.items.findById(item.id)!;
+    assert.equal(updated.current_qty, 10);
+    assert.equal(updated.cost_price, 100);
+
+    // 第 2 次入库：原有 10 箱 @100 + 新入 10 箱 @130 => (1000 + 1300) / 20 = 115
+    stockService.createOrder({
+      order_type: 'IN',
+      partner_name: '宁夏源头供货商',
+      lines: [{ item_id: item.id, qty: 10, unit_price: 130 }],
+    });
+
+    updated = repos.items.findById(item.id)!;
+    assert.equal(updated.current_qty, 20);
+    assert.equal(updated.cost_price, 115);
+
+    // 第 3 次入库：20 @115 + 10 @142 => (2300 + 1420) / 30 = 124
+    stockService.createOrder({
+      order_type: 'IN',
+      partner_name: '宁夏源头供货商',
+      lines: [{ item_id: item.id, qty: 10, unit_price: 142 }],
+    });
+
+    updated = repos.items.findById(item.id)!;
+    assert.equal(updated.current_qty, 30);
+    assert.equal(updated.cost_price, 124);
+  });
+
+  it('出库锁定历史成本快照，后续进价波动不篡改历史毛利', () => {
+    const item = stockService.createItem({
+      name: '新疆红枣',
+      unit: '箱',
+      cost_price: 80,
+      sale_price: 120,
+    });
+
+    // 入库 10 箱 @80
+    stockService.createOrder({
+      order_type: 'IN',
+      lines: [{ item_id: item.id, qty: 10, unit_price: 80 }],
+    });
+
+    // 销售出库 4 箱 @120 -> 此时成本快照应为 80，单行毛利 = (120 - 80) * 4 = 160
+    const outOrder = stockService.createOrder({
+      order_type: 'OUT',
+      partner_name: '宏达副食店',
+      payment_mode: 'PAID',
+      lines: [{ item_id: item.id, qty: 4, unit_price: 120 }],
+    });
+
+    const outMove = outOrder.movements[0];
+    assert.equal(outMove.cost_snapshot, 80);
+    assert.equal((outMove.unit_price - outMove.cost_snapshot) * Math.abs(outMove.qty_change), 160);
+
+    // 后续涨价入库 6 箱 @150 -> 加权成本变为 (6*80 + 6*150)/12 = 115
+    stockService.createOrder({
+      order_type: 'IN',
+      lines: [{ item_id: item.id, qty: 6, unit_price: 150 }],
+    });
+
+    const afterItem = repos.items.findById(item.id)!;
+    assert.equal(afterItem.cost_price, 115);
+
+    // 重新查询刚才的历史出库流水，cost_snapshot 仍为 80，历史毛利保持 160 不变
+    const reloadedOrder = stockService.getOrderDetail(outOrder.id)!;
+    assert.equal(reloadedOrder.movements[0].cost_snapshot, 80);
+    const historicalProfit =
+      (reloadedOrder.movements[0].unit_price - reloadedOrder.movements[0].cost_snapshot) *
+      Math.abs(reloadedOrder.movements[0].qty_change);
+    assert.equal(historicalProfit, 160);
+  });
+
+  it('超库存出库拒绝且事务原子回滚（不残留半截单据与流水）', () => {
+    const itemA = stockService.createItem({
+      name: '黑龙江木耳',
+      unit: '箱',
+      cost_price: 90,
+      sale_price: 130,
+    });
+    const itemB = stockService.createItem({
+      name: '古田银耳',
+      unit: '箱',
+      cost_price: 60,
+      sale_price: 95,
+    });
+
+    stockService.createOrder({
+      order_type: 'IN',
+      lines: [
+        { item_id: itemA.id, qty: 5, unit_price: 90 },
+        { item_id: itemB.id, qty: 2, unit_price: 60 },
+      ],
+    });
+
+    const ordersBefore = repos.orders.findAll().length;
+    const movementsBefore = repos.movements.findAll().length;
+
+    // 同一单中 itemA 合法 (3 <= 5)，但 itemB 超库存 (5 > 2) -> 整单回滚
+    assert.throws(
+      () => {
+        stockService.createOrder({
+          order_type: 'OUT',
+          partner_name: '测试客户',
+          lines: [
+            { item_id: itemA.id, qty: 3, unit_price: 130 },
+            { item_id: itemB.id, qty: 5, unit_price: 95 },
+          ],
+        });
+      },
+      (err: unknown) => err instanceof AppError && err.code === 'INSUFFICIENT_STOCK'
+    );
+
+    // 验证 itemA 库存未被扣减，单据与流水数量未增加
+    assert.equal(repos.items.findById(itemA.id)!.current_qty, 5);
+    assert.equal(repos.items.findById(itemB.id)!.current_qty, 2);
+    assert.equal(repos.orders.findAll().length, ordersBefore);
+    assert.equal(repos.movements.findAll().length, movementsBefore);
+  });
+
+  it('挂账与分批核销状态流转：UNPAID -> PARTIAL -> PAID', () => {
+    const customer = stockService.createPartner({
+      name: '顺发粮油行',
+      type: 'CUSTOMER',
+      phone: '13800138000',
+    });
+    assert.equal(customer.pinyin_initials, 'sflyh');
+
+    const item = stockService.createItem({
+      name: '五常稻花香米',
+      unit: '袋',
+      cost_price: 100,
+      sale_price: 150,
+    });
+
+    stockService.createOrder({
+      order_type: 'IN',
+      lines: [{ item_id: item.id, qty: 20, unit_price: 100 }],
+    });
+
+    // 全额挂账出库：10 袋 * 150 = 1500
+    const order = stockService.createOrder({
+      order_type: 'OUT',
+      partner_id: customer.id,
+      payment_mode: 'UNPAID',
+      lines: [{ item_id: item.id, qty: 10, unit_price: 150 }],
+    });
+
+    assert.equal(order.total_amount, 1500);
+    assert.equal(order.paid_amount, 0);
+    assert.equal(order.payment_status, 'UNPAID');
+    assert.equal(order.payments.length, 0);
+
+    // 第 1 次回款 600 -> PARTIAL
+    const partialOrder = stockService.recordPayment(order.id, 600, '微信首笔回款');
+    assert.equal(partialOrder.paid_amount, 600);
+    assert.equal(partialOrder.payment_status, 'PARTIAL');
+    assert.equal(partialOrder.payments.length, 1);
+
+    // 校验超额核销被拒绝（剩余 900，尝试核销 950）
+    assert.throws(
+      () => stockService.recordPayment(order.id, 950),
+      (err: unknown) => err instanceof AppError && err.code === 'EXCEEDS_REMAINING'
+    );
+
+    // 第 2 次回款 900 -> PAID
+    const paidOrder = stockService.recordPayment(order.id, 900, '尾款结清');
+    assert.equal(paidOrder.paid_amount, 1500);
+    assert.equal(paidOrder.payment_status, 'PAID');
+    assert.equal(paidOrder.payments.length, 2);
+
+    // 已结清后再次核销被拒绝
+    assert.throws(
+      () => stockService.recordPayment(order.id, 10),
+      (err: unknown) => err instanceof AppError && err.code === 'ALREADY_PAID'
+    );
+  });
+
+  it('VACUUM INTO 备份快照与上传安全恢复完整性校验', async () => {
+    // 1. 生成当前完整快照
+    const snapshotPath = dbManager.createBackupSnapshot();
+    const snapshotBuffer = fs.readFileSync(snapshotPath);
+    fs.unlinkSync(snapshotPath);
+
+    assert.ok(snapshotBuffer.length > 4096);
+    assert.equal(snapshotBuffer.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
+
+    const itemsCountBefore = repos.items.findAll().length;
+
+    // 2. 在当前库中新增一个临时商品
+    stockService.createItem({
+      name: '恢复后将被覆盖的临时商品',
+      unit: '箱',
+      sale_price: 50,
+    });
+    assert.equal(repos.items.findAll().length, itemsCountBefore + 1);
+
+    // 3. 拒绝非法文件头恢复
+    assert.throws(() => dbManager.restoreFromBuffer(Buffer.from('not a sqlite db file')));
+
+    // 4. 用备份快照恢复，验证旧库已备份且数据还原至快照时刻
+    const { backupFile } = dbManager.restoreFromBuffer(snapshotBuffer);
+    assert.ok(fs.existsSync(path.join(dbManager.backupsDir, backupFile)));
+    assert.equal(repos.items.findAll().length, itemsCountBefore);
+
+    // 5. 验证 API 层的备份导出接口返回合法 SQLite 流
+    const api = createApiApp(dbManager);
+    const res = await api.request('/backup/export');
+    assert.equal(res.status, 200);
+    const exportedBuf = Buffer.from(await res.arrayBuffer());
+    assert.equal(exportedBuf.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
+  });
+});

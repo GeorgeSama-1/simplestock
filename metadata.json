@@ -1,0 +1,6 @@
+{
+  "name": "极简进销存 (Simple Inventory)",
+  "description": "极简 PC 端轻进销存系统，支持免扫码拼音极速录单、移动加权成本核算、防窥模式、A4/80mm出库单导出与平滑数据迁移。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

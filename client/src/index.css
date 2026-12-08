@@ -1,0 +1,210 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #f6f7f9;
+    color: #111318;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  .num-cell {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  /* 精致克制的自定义滚动条 */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(15, 23, 42, 0.14);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(15, 23, 42, 0.26);
+  }
+}
+
+@layer components {
+  /* 高质感白色悬浮卡片：复合光学边线 + 极轻漫射阴影 */
+  .surface-card {
+    background-color: #ffffff;
+    border-radius: 0.75rem;
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.04),
+      0 0 0 1px rgba(15, 23, 42, 0.065);
+  }
+
+  /* 工具筛选栏容器：轻微内嵌的浅灰质感托盘 */
+  .surface-toolbar {
+    background-color: #ffffff;
+    border-radius: 0.75rem;
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.03),
+      0 0 0 1px rgba(15, 23, 42, 0.065);
+  }
+
+  /* 表头 / 分区标题栏 */
+  .surface-header {
+    background-color: #fafbfc;
+    border-bottom: 1px solid #eceef2;
+  }
+
+  /* 主操作按钮：曜石黑 + 顶部 1px 柔和光泽 */
+  .btn-primary {
+    background: linear-gradient(180deg, #1b1f27 0%, #111318 100%);
+    color: #ffffff;
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.18),
+      0 0 0 1px rgba(15, 23, 42, 0.9),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: linear-gradient(180deg, #272c38 0%, #181c24 100%);
+    box-shadow:
+      0 2px 6px rgba(15, 23, 42, 0.2),
+      0 0 0 1px rgba(15, 23, 42, 0.95),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  }
+  .btn-primary:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  /* 次操作按钮：瓷白实体质感 + 细腻边框 */
+  .btn-secondary {
+    background-color: #ffffff;
+    color: #1f2430;
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.04),
+      0 0 0 1px rgba(15, 23, 42, 0.1);
+    transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease, box-shadow 140ms ease;
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background-color: #f9fafb;
+    box-shadow:
+      0 1px 3px rgba(15, 23, 42, 0.07),
+      0 0 0 1px rgba(15, 23, 42, 0.16);
+  }
+  .btn-secondary:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  /* 分段控制轨道 + 浮起高亮项（类似 macOS / Linear 质感） */
+  .segmented-track {
+    background-color: #eef0f4;
+    padding: 3px;
+    border-radius: 0.625rem;
+    box-shadow: inset 0 1px 1.5px rgba(15, 23, 42, 0.05);
+  }
+  .segmented-btn-active {
+    background-color: #ffffff;
+    color: #111318;
+    box-shadow:
+      0 1px 2.5px rgba(15, 23, 42, 0.09),
+      0 0 0 0.5px rgba(15, 23, 42, 0.06);
+  }
+  .segmented-btn-idle {
+    color: #5b6475;
+  }
+  .segmented-btn-idle:hover {
+    color: #111318;
+  }
+
+  /* 表单输入框：细腻内阴影 + 柔和聚焦光环 */
+  .field-input {
+    background-color: #ffffff;
+    border: 1px solid #dde1e7;
+    border-radius: 0.5rem;
+    color: #111318;
+    box-shadow: 0 1px 1.5px rgba(15, 23, 42, 0.02);
+    transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  }
+  .field-input:hover:not(:focus) {
+    border-color: #c8ced8;
+  }
+  .field-input:focus {
+    outline: none;
+    border-color: #111318;
+    box-shadow: 0 0 0 3px rgba(17, 19, 24, 0.08);
+  }
+
+  /* 抽屉与弹窗细腻入场动画 */
+  .animate-fade-in {
+    animation: fadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .animate-slide-in-right {
+    animation: slideInRight 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .animate-scale-in {
+    animation: scaleIn 170ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes slideInRight {
+  from { transform: translateX(18px); opacity: 0.6; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes scaleIn {
+  from { transform: scale(0.97) translateY(4px); opacity: 0; }
+  to { transform: scale(1) translateY(0); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .animate-slide-in-right,
+  .animate-scale-in {
+    animation: none;
+  }
+}
+
+
+/* 干净的打印样式：仅输出对账单/出库单，隐藏导航与弹窗 chrome */
+@media print {
+  @page {
+    margin: 10mm;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  #print-sheet-root,
+  #print-sheet-root * {
+    visibility: visible !important;
+  }
+
+  #print-sheet-root {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  #print-sheet-root.receipt-80mm {
+    width: 80mm !important;
+  }
+}

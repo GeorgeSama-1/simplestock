@@ -1,0 +1,524 @@
+import fs from 'node:fs';
+import { Hono } from 'hono';
+import { z } from 'zod';
+import type { DatabaseManager } from '../db/database.ts';
+import { createRepositories } from '../repositories/index.ts';
+import type { OrderType, PartnerType, PaymentStatus } from '../repositories/types.ts';
+import { ExcelService } from '../services/excel.service.ts';
+import { AppError, StockService } from '../services/stock.service.ts';
+
+const locationCreateSchema = z.object({
+  name: z.string().trim().min(1, '库区名称不能为空').max(60),
+  description: z.string().max(200).optional(),
+  sort_order: z.number().int().optional(),
+});
+
+const locationUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  description: z.string().max(200).optional(),
+  sort_order: z.number().int().optional(),
+});
+
+const locationReorderSchema = z.object({
+  orderedIds: z.array(z.number().int().positive()).min(1),
+});
+
+const partnerCreateSchema = z.object({
+  name: z.string().trim().min(1, '往来单位名称不能为空').max(100),
+  type: z.enum(['CUSTOMER', 'SUPPLIER', 'BOTH']).default('CUSTOMER'),
+  phone: z.string().max(40).optional(),
+  note: z.string().max(300).optional(),
+});
+
+const partnerUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  type: z.enum(['CUSTOMER', 'SUPPLIER', 'BOTH']).optional(),
+  phone: z.string().max(40).optional(),
+  note: z.string().max(300).optional(),
+});
+
+const itemCreateSchema = z.object({
+  sku_code: z.string().max(50).optional(),
+  name: z.string().trim().min(1, '商品名称不能为空').max(120),
+  category: z.string().max(60).optional(),
+  spec: z.string().max(100).optional(),
+  unit: z.string().trim().min(1).max(20).default('箱'),
+  sub_unit: z.string().max(20).optional(),
+  unit_ratio: z.number().positive().optional(),
+  cost_price: z.number().min(0).optional(),
+  sale_price: z.number().min(0).optional(),
+  wholesale_price: z.number().min(0).optional(),
+  min_stock: z.number().min(0).optional(),
+  location_id: z.number().int().positive().nullable().optional(),
+  note: z.string().max(400).optional(),
+  initial_qty: z.number().min(0).optional(),
+});
+
+const itemUpdateSchema = z.object({
+  sku_code: z.string().trim().min(1).max(50).optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+  category: z.string().max(60).optional(),
+  spec: z.string().max(100).optional(),
+  unit: z.string().trim().min(1).max(20).optional(),
+  sub_unit: z.string().max(20).optional(),
+  unit_ratio: z.number().positive().optional(),
+  cost_price: z.number().min(0).optional(),
+  sale_price: z.number().min(0).optional(),
+  wholesale_price: z.number().min(0).optional(),
+  min_stock: z.number().min(0).optional(),
+  location_id: z.number().int().positive().nullable().optional(),
+  note: z.string().max(400).optional(),
+  is_archived: z.number().int().min(0).max(1).optional(),
+});
+
+const orderLineSchema = z.object({
+  item_id: z.number().int().positive(),
+  qty: z.number().positive().optional(),
+  actual_qty: z.number().min(0).optional(),
+  qty_change: z.number().optional(),
+  unit_price: z.number().min(0).optional(),
+  location_id: z.number().int().positive().nullable().optional(),
+  target_location_id: z.number().int().positive().nullable().optional(),
+  batch_no: z.string().max(60).optional(),
+  note: z.string().max(300).optional(),
+});
+
+const orderCreateSchema = z.object({
+  order_type: z.enum(['IN', 'OUT', 'ADJUST', 'TRANSFER']),
+  partner_id: z.number().int().positive().nullable().optional(),
+  partner_name: z.string().max(100).optional(),
+  paid_amount: z.number().min(0).optional(),
+  total_amount_override: z.number().min(0).optional(),
+  payment_mode: z.enum(['PAID', 'PARTIAL', 'UNPAID']).optional(),
+  note: z.string().max(500).optional(),
+  created_at: z.string().max(30).optional(),
+  lines: z.array(orderLineSchema).min(1, '请至少添加一行商品明细'),
+});
+
+const paymentCreateSchema = z.object({
+  amount: z.number().positive('核销金额必须大于 0'),
+  note: z.string().max(200).optional(),
+});
+
+const settingsUpdateSchema = z.object({
+  shop_name: z.string().trim().min(1).max(100).optional(),
+  shop_phone: z.string().max(50).optional(),
+  shop_address: z.string().max(200).optional(),
+  order_footer_note: z.string().max(400).optional(),
+});
+
+const importBatchSchema = z.object({
+  rows: z
+    .array(
+      z.object({
+        sku_code: z.string().optional(),
+        name: z.string(),
+        category: z.string().optional(),
+        spec: z.string().optional(),
+        unit: z.string().optional(),
+        sub_unit: z.string().optional(),
+        unit_ratio: z.coerce.number().optional(),
+        cost_price: z.coerce.number().optional(),
+        sale_price: z.coerce.number().optional(),
+        wholesale_price: z.coerce.number().optional(),
+        initial_qty: z.coerce.number().optional(),
+        min_stock: z.coerce.number().optional(),
+        location_name: z.string().optional(),
+        note: z.string().optional(),
+      })
+    )
+    .min(1, '导入数据不能为空')
+    .max(2000),
+});
+
+function parsePositiveInt(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const n = Number.parseInt(raw, 10);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+export function createApiApp(dbManager: DatabaseManager): Hono {
+  const repos = createRepositories(dbManager);
+  const stockService = new StockService(dbManager, repos);
+  const excelService = new ExcelService(repos, stockService);
+
+  const api = new Hono();
+
+  api.onError((err, c) => {
+    if (err instanceof AppError) {
+      return c.json(
+        {
+          error: err.message,
+          code: err.code,
+          details: err.details,
+        },
+        err.statusCode as 400 | 404 | 409 | 500
+      );
+    }
+    if (err instanceof z.ZodError) {
+      const firstIssue = err.issues[0];
+      return c.json(
+        {
+          error: firstIssue?.message || '请求参数校验失败',
+          code: 'VALIDATION_ERROR',
+          details: err.issues,
+        },
+        400
+      );
+    }
+    console.error('[API Error]', err);
+    return c.json(
+      {
+        error: err instanceof Error ? err.message : '服务器内部错误',
+        code: 'INTERNAL_ERROR',
+      },
+      500
+    );
+  });
+
+  // 健康检查
+  api.get('/health', (c) => c.json({ ok: true, timestamp: new Date().toISOString() }));
+
+  // 1. 概览统计
+  api.get('/dashboard', (c) => {
+    const stats = repos.orders.getDashboardStats();
+    const todayOutOrders = repos.orders.findAll({
+      orderType: 'OUT',
+      startDate: stats.today_date,
+      endDate: stats.today_date,
+      limit: 50,
+    });
+    const lowStockItems = repos.items.findLowStockAlerts(15);
+    const recentOrders = repos.orders.findAll({ limit: 10 });
+    return c.json({
+      stats,
+      todayOutOrders,
+      lowStockItems,
+      recentOrders,
+    });
+  });
+
+  // 2. 库区管理
+  api.get('/locations', (c) => {
+    return c.json({ data: repos.locations.findAll() });
+  });
+
+  api.post('/locations', async (c) => {
+    const body = locationCreateSchema.parse(await c.req.json());
+    if (repos.locations.findByName(body.name)) {
+      throw new AppError(409, 'DUPLICATE_LOCATION', `库区「${body.name}」已存在`);
+    }
+    const created = repos.locations.create(body);
+    return c.json({ data: created }, 201);
+  });
+
+  api.put('/locations/reorder', async (c) => {
+    const body = locationReorderSchema.parse(await c.req.json());
+    const data = repos.locations.reorder(body.orderedIds);
+    return c.json({ data });
+  });
+
+  api.put('/locations/:id', async (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的库区 ID');
+    const body = locationUpdateSchema.parse(await c.req.json());
+    if (body.name) {
+      const existing = repos.locations.findByName(body.name);
+      if (existing && existing.id !== id) {
+        throw new AppError(409, 'DUPLICATE_LOCATION', `库区「${body.name}」已存在`);
+      }
+    }
+    const updated = repos.locations.update(id, body);
+    if (!updated) throw new AppError(404, 'LOCATION_NOT_FOUND', '库区不存在');
+    return c.json({ data: updated });
+  });
+
+  api.delete('/locations/:id', (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的库区 ID');
+    const all = repos.locations.findAll();
+    if (all.length <= 1) {
+      throw new AppError(400, 'LAST_LOCATION', '至少保留一个存放库区');
+    }
+    const ok = repos.locations.delete(id);
+    if (!ok) throw new AppError(404, 'LOCATION_NOT_FOUND', '库区不存在');
+    return c.json({ ok: true });
+  });
+
+  // 3. 往来单位管理
+  api.get('/partners', (c) => {
+    const q = c.req.query('q');
+    const type = c.req.query('type') as PartnerType | 'ALL' | undefined;
+    return c.json({ data: repos.partners.findAll({ q, type }) });
+  });
+
+  api.post('/partners', async (c) => {
+    const body = partnerCreateSchema.parse(await c.req.json());
+    const created = stockService.createPartner(body);
+    return c.json({ data: created }, 201);
+  });
+
+  api.put('/partners/:id', async (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的往来单位 ID');
+    const body = partnerUpdateSchema.parse(await c.req.json());
+    const updated = stockService.updatePartner(id, body);
+    return c.json({ data: updated });
+  });
+
+  api.delete('/partners/:id', (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的往来单位 ID');
+    const ok = repos.partners.delete(id);
+    if (!ok) throw new AppError(404, 'PARTNER_NOT_FOUND', '往来单位不存在');
+    return c.json({ ok: true });
+  });
+
+  // 4. 商品档案管理
+  api.get('/items/categories', (c) => {
+    return c.json({ data: repos.items.getCategories() });
+  });
+
+  api.get('/items/frequent', (c) => {
+    const limit = Number.parseInt(c.req.query('limit') || '36', 10) || 36;
+    const category = c.req.query('category') || undefined;
+    return c.json({ data: repos.items.getFrequentItems(limit, category) });
+  });
+
+  api.get('/items/template.xlsx', () => {
+    const buf = excelService.buildImportTemplateBuffer();
+    return new Response(new Uint8Array(buf), {
+      headers: {
+        'Content-Type':
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="inventory-import-template.xlsx"`,
+      },
+    });
+  });
+
+  api.get('/items/export.xlsx', (c) => {
+    const hideCost = c.req.query('hideCost') === '1';
+    const items = repos.items.findAll({
+      q: c.req.query('q'),
+      category: c.req.query('category'),
+      locationId: c.req.query('locationId')
+        ? Number.parseInt(c.req.query('locationId')!, 10)
+        : undefined,
+      status: (c.req.query('status') as 'all' | 'low' | 'out' | 'normal') || 'all',
+    });
+    const buf = excelService.buildItemsExportBuffer(items, hideCost);
+    const ymd = new Date().toISOString().slice(0, 10);
+    return new Response(new Uint8Array(buf), {
+      headers: {
+        'Content-Type':
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="inventory-${ymd}.xlsx"`,
+      },
+    });
+  });
+
+  api.post('/items/import', async (c) => {
+    const body = importBatchSchema.parse(await c.req.json());
+    const result = excelService.importItemsBatch(body.rows);
+    return c.json({ data: result });
+  });
+
+  api.get('/items', (c) => {
+    const locationIdRaw = c.req.query('locationId');
+    const locationId =
+      locationIdRaw !== undefined && locationIdRaw !== ''
+        ? Number.parseInt(locationIdRaw, 10)
+        : undefined;
+    const status = (c.req.query('status') as 'all' | 'low' | 'out' | 'normal') || 'all';
+    const includeArchived = c.req.query('includeArchived') === '1';
+
+    const items = repos.items.findAll({
+      q: c.req.query('q'),
+      locationId,
+      category: c.req.query('category'),
+      status,
+      includeArchived,
+    });
+    return c.json({ data: items });
+  });
+
+  api.get('/items/:id', (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的商品 ID');
+    const item = repos.items.findById(id);
+    if (!item) throw new AppError(404, 'ITEM_NOT_FOUND', '商品不存在');
+    const movements = repos.movements.findAll({ itemId: id, limit: 30 });
+    return c.json({ data: item, movements });
+  });
+
+  api.post('/items', async (c) => {
+    const body = itemCreateSchema.parse(await c.req.json());
+    const created = stockService.createItem(body);
+    return c.json({ data: created }, 201);
+  });
+
+  api.put('/items/:id', async (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的商品 ID');
+    const body = itemUpdateSchema.parse(await c.req.json());
+    const updated = stockService.updateItem(id, body);
+    return c.json({ data: updated });
+  });
+
+  api.delete('/items/:id', (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的商品 ID');
+    const ok = repos.items.archive(id);
+    if (!ok) throw new AppError(404, 'ITEM_NOT_FOUND', '商品不存在');
+    return c.json({ ok: true });
+  });
+
+  // 5. 出入库单据与核销
+  api.get('/orders', (c) => {
+    const partnerIdRaw = c.req.query('partnerId');
+    const limitRaw = c.req.query('limit');
+    const orders = repos.orders.findAll({
+      orderType: (c.req.query('orderType') as OrderType | 'ALL') || 'ALL',
+      paymentStatus: (c.req.query('paymentStatus') as PaymentStatus | 'ALL' | 'OPEN') || 'ALL',
+      partnerId: partnerIdRaw ? Number.parseInt(partnerIdRaw, 10) : undefined,
+      startDate: c.req.query('startDate'),
+      endDate: c.req.query('endDate'),
+      q: c.req.query('q'),
+      limit: limitRaw ? Number.parseInt(limitRaw, 10) : undefined,
+    });
+    return c.json({ data: orders });
+  });
+
+  api.get('/orders/:id', (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的单据 ID');
+    const detail = stockService.getOrderDetail(id);
+    if (!detail) throw new AppError(404, 'ORDER_NOT_FOUND', '单据不存在');
+    return c.json({ data: detail });
+  });
+
+  api.post('/orders', async (c) => {
+    const body = orderCreateSchema.parse(await c.req.json());
+    const created = stockService.createOrder(body);
+    return c.json({ data: created }, 201);
+  });
+
+  api.post('/orders/:id/payments', async (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的单据 ID');
+    const body = paymentCreateSchema.parse(await c.req.json());
+    const updated = stockService.recordPayment(id, body.amount, body.note);
+    return c.json({ data: updated });
+  });
+
+  // 6. 库存流水记录（只读）
+  api.get('/movements/export.xlsx', (c) => {
+    const hideCost = c.req.query('hideCost') === '1';
+    const movements = repos.movements.findAll({
+      itemId: c.req.query('itemId') ? Number.parseInt(c.req.query('itemId')!, 10) : undefined,
+      moveType: (c.req.query('moveType') as OrderType | 'ALL') || 'ALL',
+      locationId: c.req.query('locationId')
+        ? Number.parseInt(c.req.query('locationId')!, 10)
+        : undefined,
+      startDate: c.req.query('startDate'),
+      endDate: c.req.query('endDate'),
+      q: c.req.query('q'),
+      limit: 2000,
+    });
+    const buf = excelService.buildMovementsExportBuffer(movements, hideCost);
+    const ymd = new Date().toISOString().slice(0, 10);
+    return new Response(new Uint8Array(buf), {
+      headers: {
+        'Content-Type':
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="stock-ledger-${ymd}.xlsx"`,
+      },
+    });
+  });
+
+  api.get('/movements', (c) => {
+    const itemIdRaw = c.req.query('itemId');
+    const locationIdRaw = c.req.query('locationId');
+    const limitRaw = c.req.query('limit');
+    const movements = repos.movements.findAll({
+      itemId: itemIdRaw ? Number.parseInt(itemIdRaw, 10) : undefined,
+      moveType: (c.req.query('moveType') as OrderType | 'ALL') || 'ALL',
+      locationId: locationIdRaw ? Number.parseInt(locationIdRaw, 10) : undefined,
+      startDate: c.req.query('startDate'),
+      endDate: c.req.query('endDate'),
+      q: c.req.query('q'),
+      limit: limitRaw ? Number.parseInt(limitRaw, 10) : 300,
+    });
+    return c.json({ data: movements });
+  });
+
+  // 7. 基础设置
+  api.get('/settings', (c) => {
+    return c.json({ data: repos.settings.getAll() });
+  });
+
+  api.put('/settings', async (c) => {
+    const body = settingsUpdateSchema.parse(await c.req.json());
+    const updated = repos.settings.update(body);
+    return c.json({ data: updated });
+  });
+
+  // 8. 平滑迁移中心：SQLite VACUUM INTO 备份导出 & 校验恢复
+  api.get('/backup/export', () => {
+    const snapshotPath = dbManager.createBackupSnapshot();
+    try {
+      const fileBuffer = fs.readFileSync(snapshotPath);
+      const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+      return new Response(new Uint8Array(fileBuffer), {
+        headers: {
+          'Content-Type': 'application/x-sqlite3',
+          'Content-Disposition': `attachment; filename="simple-inventory-${stamp}.db"`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    } finally {
+      try {
+        if (fs.existsSync(snapshotPath)) {
+          fs.unlinkSync(snapshotPath);
+        }
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  });
+
+  api.post('/backup/restore', async (c) => {
+    const contentType = c.req.header('content-type') || '';
+    let buffer: Buffer;
+
+    if (contentType.includes('multipart/form-data')) {
+      const formData = await c.req.formData();
+      const file = formData.get('file');
+      if (!file || typeof file === 'string') {
+        throw new AppError(400, 'MISSING_FILE', '请上传有效的 .db 数据库文件');
+      }
+      const arrayBuf = await file.arrayBuffer();
+      buffer = Buffer.from(arrayBuf);
+    } else {
+      const arrayBuf = await c.req.arrayBuffer();
+      buffer = Buffer.from(arrayBuf);
+    }
+
+    try {
+      const result = dbManager.restoreFromBuffer(buffer);
+      return c.json({
+        ok: true,
+        message: '数据库恢复成功，旧数据已自动备份',
+        backupFile: result.backupFile,
+      });
+    } catch (err) {
+      throw new AppError(
+        400,
+        'RESTORE_FAILED',
+        err instanceof Error ? err.message : '数据库恢复失败'
+      );
+    }
+  });
+
+  return api;
+}

@@ -1,0 +1,370 @@
+import { ChevronDown, ChevronRight, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { api } from '../api';
+import type { Item, Location } from '../types';
+
+interface CreateItemModalProps {
+  open: boolean;
+  locations: Location[];
+  categories: string[];
+  onClose: () => void;
+  onCreated: (item: Item) => void;
+}
+
+export const CreateItemModal: React.FC<CreateItemModalProps> = ({
+  open,
+  locations,
+  categories,
+  onClose,
+  onCreated,
+}) => {
+  const [name, setName] = useState('');
+  const [unit, setUnit] = useState('箱');
+  const [salePrice, setSalePrice] = useState('');
+  const [costPrice, setCostPrice] = useState('');
+  const [initialQty, setInitialQty] = useState('');
+
+  // 折叠更多选项
+  const [showMore, setShowMore] = useState(false);
+  const [skuCode, setSkuCode] = useState('');
+  const [category, setCategory] = useState('');
+  const [spec, setSpec] = useState('');
+  const [subUnit, setSubUnit] = useState('');
+  const [unitRatio, setUnitRatio] = useState('1');
+  const [wholesalePrice, setWholesalePrice] = useState('');
+  const [minStock, setMinStock] = useState('');
+  const [locationId, setLocationId] = useState<string>('');
+  const [note, setNote] = useState('');
+
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setName('');
+      setUnit('箱');
+      setSalePrice('');
+      setCostPrice('');
+      setInitialQty('');
+      setShowMore(false);
+      setSkuCode('');
+      setCategory('');
+      setSpec('');
+      setSubUnit('');
+      setUnitRatio('1');
+      setWholesalePrice('');
+      setMinStock('');
+      setLocationId(locations[0] ? String(locations[0].id) : '');
+      setNote('');
+      setError('');
+    }
+  }, [open, locations]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError('请输入商品名称');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      const created = await api.createItem({
+        sku_code: skuCode.trim() || undefined,
+        name: name.trim(),
+        unit: unit.trim() || '箱',
+        sale_price: Number(salePrice) || 0,
+        cost_price: Number(costPrice) || 0,
+        initial_qty: Number(initialQty) > 0 ? Number(initialQty) : 0,
+        category: category.trim(),
+        spec: spec.trim(),
+        sub_unit: subUnit.trim(),
+        unit_ratio: Number(unitRatio) > 0 ? Number(unitRatio) : 1,
+        wholesale_price: Number(wholesalePrice) || 0,
+        min_stock: Number(minStock) || 0,
+        location_id: locationId ? Number(locationId) : null,
+        note: note.trim(),
+      });
+      onCreated(created);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '新建商品失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/30 backdrop-blur-[2px] p-4 animate-fade-in"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-[0_24px_54px_-12px_rgba(15,23,42,0.24),0_0_0_1px_rgba(15,23,42,0.08)] animate-scale-in"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="surface-header flex items-center justify-between px-5 py-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-[#111318]">新建商品档案</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              只需填写品名、单位与价格即可快速保存，编码留空将自动生成
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700 transition-colors cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="max-h-[80vh] overflow-y-auto p-5 space-y-4">
+          {error && (
+            <div className="rounded-lg bg-rose-50 px-3.5 py-2 text-xs text-rose-700 ring-1 ring-inset ring-rose-600/15">
+              {error}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                商品名称 <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                autoFocus
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="如：东北黄米、宁夏枸杞"
+                className="field-input w-full px-3 py-2 text-sm text-[#111318]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                主单位 <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                value={unit}
+                onChange={(e) => setUnit(e.target.value)}
+                placeholder="箱 / 袋 / 件"
+                className="field-input w-full px-3 py-2 text-sm text-[#111318]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">默认售价 (¥)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={salePrice}
+                onChange={(e) => setSalePrice(e.target.value)}
+                placeholder="0.00"
+                className="field-input w-full px-3 py-2 text-sm font-mono tabular-nums text-right text-[#111318]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">参考进价 (¥)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={costPrice}
+                onChange={(e) => setCostPrice(e.target.value)}
+                placeholder="0.00"
+                className="field-input w-full px-3 py-2 text-sm font-mono tabular-nums text-right text-[#111318]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                期初库存（可选）
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={initialQty}
+                onChange={(e) => setInitialQty(e.target.value)}
+                placeholder="0"
+                className="field-input w-full px-3 py-2 text-sm font-mono tabular-nums text-right text-[#111318]"
+              />
+            </div>
+          </div>
+
+          {/* 渐进式披露：更多选项 */}
+          <div className="border-t border-[#ECEEF2] pt-3">
+            <button
+              type="button"
+              onClick={() => setShowMore((v) => !v)}
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#111318] transition-colors cursor-pointer"
+            >
+              {showMore ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              <span>更多选项（编码、规格、辅助单位换算、批发价、库区与预警）</span>
+            </button>
+
+            {showMore && (
+              <div className="mt-3.5 space-y-3.5">
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      商品编码（留空自动生成 SP-0001）
+                    </label>
+                    <input
+                      type="text"
+                      value={skuCode}
+                      onChange={(e) => setSkuCode(e.target.value)}
+                      placeholder="自动生成"
+                      className="field-input w-full px-3 py-1.5 text-sm font-mono text-[#111318]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">商品分类</label>
+                    <input
+                      type="text"
+                      list="item-categories-list"
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                      placeholder="如：杂粮干货、南北干果"
+                      className="field-input w-full px-3 py-1.5 text-sm text-[#111318]"
+                    />
+                    <datalist id="item-categories-list">
+                      {categories.map((c) => (
+                        <option key={c} value={c} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">规格</label>
+                    <input
+                      type="text"
+                      value={spec}
+                      onChange={(e) => setSpec(e.target.value)}
+                      placeholder="如：25kg/袋、500g*20包/箱"
+                      className="field-input w-full px-3 py-1.5 text-sm text-[#111318]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">存放库区</label>
+                    <select
+                      value={locationId}
+                      onChange={(e) => setLocationId(e.target.value)}
+                      className="field-input w-full px-3 py-1.5 text-sm text-[#111318]"
+                    >
+                      <option value="">未分配</option>
+                      {locations.map((loc) => (
+                        <option key={loc.id} value={loc.id}>
+                          {loc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">辅助单位</label>
+                    <input
+                      type="text"
+                      value={subUnit}
+                      onChange={(e) => setSubUnit(e.target.value)}
+                      placeholder="如：斤、包"
+                      className="field-input w-full px-3 py-1.5 text-sm text-[#111318]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      换算比例（1{unit || '主单位'}=N辅）
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={unitRatio}
+                      onChange={(e) => setUnitRatio(e.target.value)}
+                      className="field-input w-full px-3 py-1.5 text-sm font-mono tabular-nums text-right text-[#111318]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">批发价 (¥)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={wholesalePrice}
+                      onChange={(e) => setWholesalePrice(e.target.value)}
+                      placeholder="0.00"
+                      className="field-input w-full px-3 py-1.5 text-sm font-mono tabular-nums text-right text-[#111318]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">低库存预警值</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="0"
+                      value={minStock}
+                      onChange={(e) => setMinStock(e.target.value)}
+                      placeholder="0"
+                      className="field-input w-full px-3 py-1.5 text-sm font-mono tabular-nums text-right text-[#111318]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">备注</label>
+                    <input
+                      type="text"
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder="产地、保质期或码放说明"
+                      className="field-input w-full px-3 py-1.5 text-sm text-[#111318]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-2 border-t border-[#ECEEF2] pt-4">
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-secondary rounded-lg px-4 py-2 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="btn-primary rounded-lg px-4 py-2 text-xs disabled:opacity-50"
+            >
+              {submitting ? '保存中...' : '保存商品'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
