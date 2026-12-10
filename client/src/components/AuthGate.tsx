@@ -49,24 +49,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({ mode, onAuthenticated }) => 
   };
 
   return (
-    <div className="min-h-dvh w-full bg-[#F6F7F9] flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-[392px] animate-scale-in">
+    <div className="min-h-dvh w-full bg-[#F7F8FA] flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-[388px] animate-scale-in">
         <div className="surface-card overflow-hidden">
-          <div className="px-6 pt-7 pb-5 text-center border-b border-[#EEF0F4] bg-[#FAFAFB]">
-            <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-b from-[#232833] to-[#111318] text-white shadow-[0_2px_6px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.16)]">
+          <div className="px-7 pt-8 pb-5 text-center bg-white">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-b from-[#EA584C] to-[#D9463B] text-white shadow-[0_6px_16px_-4px_rgba(217,70,59,0.45)]">
               <Box className="h-5 w-5" strokeWidth={2.1} />
             </div>
-            <h1 className="text-lg font-semibold tracking-[-0.02em] text-[#111318]">
+            <h1 className="text-lg font-semibold tracking-[-0.02em] text-[#1F2329]">
               {isSetup ? '首次启用 · 设置访问密码' : '极简进销存'}
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
               {isSetup
-                ? '为进销存工作台设置全站访问密码，保护商品进价、库存与流水数据安全。'
-                : '系统已开启密码门禁，请输入访问密码解锁工作台'}
+                ? '为工作台设置全站访问密码，保护商品进价、库存与流水数据安全。'
+                : '输入访问密码，进入今日清净工作台'}
             </p>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <form onSubmit={handleSubmit} className="px-7 pt-1 pb-7 space-y-4">
             {error && (
               <div className="rounded-lg bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 ring-1 ring-inset ring-rose-600/15">
                 {error}

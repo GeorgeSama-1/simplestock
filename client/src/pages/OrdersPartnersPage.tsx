@@ -235,7 +235,7 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
           >
             <ReceiptText
               className={`h-3.5 w-3.5 shrink-0 ${
-                subTab === 'orders' ? 'text-[#111318]' : 'text-slate-400'
+                subTab === 'orders' ? 'text-[#D9463B]' : 'text-slate-400'
               }`}
               strokeWidth={1.9}
             />
@@ -250,7 +250,7 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
           >
             <Users
               className={`h-3.5 w-3.5 shrink-0 ${
-                subTab === 'partners' ? 'text-[#111318]' : 'text-slate-400'
+                subTab === 'partners' ? 'text-[#D9463B]' : 'text-slate-400'
               }`}
               strokeWidth={1.9}
             />

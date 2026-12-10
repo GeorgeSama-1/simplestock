@@ -291,33 +291,33 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
       {/* 顶部标题与新建按钮 */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#111318]">
-            库存台账
+          <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#1F2329]">
+            货品库存
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5 truncate">
-            共 {items.length} 个商品 · 点击任意商品查看详情与流水
+          <p className="text-xs text-slate-400 mt-0.5 truncate">
+            共 {items.length} 种货品 · 点任意一行可查看详情或修改
           </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           {!privacyMode && viewMode === 'table' && (
-            <label className="btn-secondary hidden md:inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-slate-600 cursor-pointer select-none">
+            <label className="btn-secondary hidden md:inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs text-slate-600 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={showCostCol}
                 onChange={(e) => setShowCostCol(e.target.checked)}
-                className="rounded border-slate-300 accent-[#111318]"
+                className="rounded border-slate-300 accent-[#D9463B]"
               />
-              显示进价列
+              显示进价
             </label>
           )}
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 sm:py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
-            新建商品
+            添加货品
           </button>
         </div>
       </div>
@@ -325,13 +325,13 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
       {/* 工具筛选栏（移动端三行整齐排布，PC 端单行） */}
       <div className="surface-toolbar flex flex-col gap-2.5 md:flex-row md:flex-wrap md:items-center p-3">
         <div className="relative w-full md:flex-1 md:min-w-[200px]">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜品名、拼音首字母 (如 dbhm)、编码、规格..."
-            className="field-input w-full pl-8 pr-3 py-2 md:py-1.5 text-xs placeholder:text-slate-400"
+            placeholder="搜货品名、拼音首字母、编码或规格..."
+            className="field-input w-full pl-8.5 pr-3 py-2 md:py-1.5 text-xs placeholder:text-slate-400"
           />
         </div>
 

@@ -1,24 +1,21 @@
 import {
-  AlertTriangle,
+  AlertCircle,
   ArrowDownLeft,
   ArrowRight,
   ArrowUpRight,
-  BarChart3,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  ClipboardList,
+  ClipboardCheck,
   Clock,
-  Package,
   Plus,
   ReceiptText,
   RefreshCw,
-  TrendingUp,
-  Wallet,
+  SlidersHorizontal,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { OrderTypeBadge, PaymentStatusBadge, StockStatusBadge } from '../components/StatusBadge';
+import { OrderTypeBadge, PaymentStatusBadge } from '../components/StatusBadge';
 import type { DashboardData, Item, OrderType } from '../types';
 import { calcMarginPercent, formatDateTime, formatMoney, formatNumber } from '../utils/format';
 
@@ -30,6 +27,15 @@ interface DashboardPageProps {
   onStartOrder: (mode: OrderType) => void;
   onOpenOrderPrint: (orderId: number) => void;
   onSelectItem: (itemId: number) => void;
+}
+
+function getGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 6) return '夜深了';
+  if (hour < 11) return '早上好';
+  if (hour < 14) return '中午好';
+  if (hour < 18) return '下午好';
+  return '晚上好';
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -45,6 +51,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showTodayOrders, setShowTodayOrders] = useState(false);
+  const [showMoreStats, setShowMoreStats] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -53,7 +60,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       const res = await api.getDashboard();
       setData(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载概览数据失败');
+      setError(err instanceof Error ? err.message : '加载今日数据失败');
     } finally {
       setLoading(false);
     }
@@ -65,19 +72,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   if (loading && !data) {
     return (
-      <div className="space-y-4 sm:space-y-6">
-        <div className="h-36 sm:h-32 animate-pulse rounded-xl bg-white/80 ring-1 ring-slate-900/5" />
-        <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="h-28 sm:h-32 animate-pulse rounded-xl bg-white/80 ring-1 ring-slate-900/5"
-            />
+      <div className="space-y-6">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-28 animate-pulse rounded-2xl bg-white/80" />
           ))}
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">
-          <div className="h-72 animate-pulse rounded-xl bg-white/80 ring-1 ring-slate-900/5" />
-          <div className="h-72 animate-pulse rounded-xl bg-white/80 ring-1 ring-slate-900/5" />
+        <div className="h-32 animate-pulse rounded-2xl bg-white/80" />
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <div className="h-64 animate-pulse rounded-2xl bg-white/80" />
+          <div className="h-64 animate-pulse rounded-2xl bg-white/80" />
         </div>
       </div>
     );
@@ -85,12 +89,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   if (error) {
     return (
-      <div className="rounded-xl bg-rose-50/90 ring-1 ring-inset ring-rose-600/15 p-4 text-sm text-rose-700 flex items-center justify-between gap-3">
+      <div className="rounded-2xl bg-rose-50/90 ring-1 ring-inset ring-rose-600/15 p-4 text-sm text-rose-700 flex items-center justify-between gap-3">
         <span>{error}</span>
         <button
           type="button"
           onClick={() => void load()}
-          className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium text-rose-700 shrink-0 cursor-pointer"
+          className="btn-secondary rounded-xl px-3.5 py-1.5 text-xs font-medium text-rose-700 shrink-0 cursor-pointer"
         >
           重试
         </button>
@@ -100,590 +104,535 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const stats = data!.stats;
   const todayOutOrders = data!.todayOutOrders ?? [];
+  const lowStockItems = data!.lowStockItems ?? [];
+  const recentOrders = data!.recentOrders ?? [];
+
   const todayUnpaid = Math.max(0, Number((stats.today_sales - stats.today_paid).toFixed(2)));
   const todayProfitColor = privacyMode
-    ? 'text-[#111318]'
+    ? 'text-[#1F2329]'
     : stats.today_profit > 0
     ? 'text-emerald-700'
     : stats.today_profit < 0
     ? 'text-rose-600'
-    : 'text-[#111318]';
+    : 'text-[#1F2329]';
+
+  const isBrandNewShop = stats.active_item_count === 0 && recentOrders.length === 0;
+  const todoCount =
+    lowStockItems.length +
+    (stats.total_receivable > 0 ? 1 : 0) +
+    (stats.total_payable > 0 ? 1 : 0);
 
   return (
-    <div className="space-y-5 sm:space-y-6">
-      {/* 快捷操作行 */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="space-y-6">
+      {/* 顶部问候与日期：极简留白，不堆砌数字 */}
+      <div className="flex items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#111318]">
-            经营概览
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.025em] text-[#1F2329]">
+            {getGreeting()}，准备记点什么？
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            实时今日出库盈亏、库存货值、本月毛利与往来挂账总览
+          <p className="mt-1 text-xs text-slate-400 font-mono tabular-nums">
+            {stats.today_date}
+            <span className="mx-1.5 font-sans">·</span>
+            <span className="font-sans">选下面任意一项，点一下就开始</span>
           </p>
         </div>
-        <div className="grid grid-cols-2 gap-2.5 sm:flex sm:items-center">
-          <button
-            type="button"
-            onClick={() => onStartOrder('IN')}
-            className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer"
-          >
-            <ArrowDownLeft className="h-3.5 w-3.5 text-slate-500" />
-            采购入库
-          </button>
-          <button
-            type="button"
-            onClick={() => onStartOrder('OUT')}
-            className="btn-primary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 sm:py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer"
-          >
-            <ArrowUpRight className="h-3.5 w-3.5" />
-            开出库单
-          </button>
-        </div>
+
+        <button
+          type="button"
+          onClick={() => void load()}
+          disabled={loading}
+          title="刷新今日数据"
+          className="btn-secondary inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-slate-500 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <span className="hidden sm:inline">刷新</span>
+        </button>
       </div>
 
-      {/* 今日销售额与成本利润快捷卡片 */}
-      <section className="surface-card overflow-hidden">
-        <div className="surface-header flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2.5">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-            <TrendingUp className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
-            <h2 className="text-sm font-semibold text-[#111318] whitespace-nowrap">
-              今日销售与成本利润
-            </h2>
-            <span className="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap">
-              {stats.today_date}
-            </span>
-            <span aria-hidden="true" className="text-slate-300 text-xs">
-              ·
-            </span>
-            <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
-              {stats.today_out_orders} 笔出库
-            </span>
-            {stats.today_out_qty > 0 && (
-              <>
-                <span aria-hidden="true" className="text-slate-300 text-xs">
-                  ·
-                </span>
-                <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
-                  共 {formatNumber(stats.today_out_qty)} 件
-                </span>
-              </>
-            )}
-            {privacyMode && (
-              <>
-                <span aria-hidden="true" className="text-slate-300 text-xs">
-                  ·
-                </span>
-                <span className="text-xs text-slate-400 whitespace-nowrap">防窥已隐藏成本利润</span>
-              </>
-            )}
+      {/* 核心动作入口：番茄ToDo 式的三大直观卡片（唯一视觉重心在「卖货出库」） */}
+      <section aria-label="快捷开单入口" className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+        {/* 主动作：卖货出库 */}
+        <button
+          type="button"
+          onClick={() => onStartOrder('OUT')}
+          className="group relative flex items-center justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#EA584C] to-[#D9463B] p-5 text-left text-white shadow-[0_10px_24px_-8px_rgba(217,70,59,0.45)] hover:from-[#DF4B3F] hover:to-[#C83A30] active:scale-[0.99] transition-all cursor-pointer"
+        >
+          <div className="min-w-0">
+            <div className="text-base font-semibold tracking-[-0.01em]">卖货出库</div>
+            <div className="mt-1 text-xs text-white/85">选货收款，可打印小票</div>
           </div>
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/18 text-white transition-transform group-hover:translate-x-0.5">
+            <ArrowUpRight className="h-5 w-5" strokeWidth={2.2} />
+          </div>
+        </button>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void load()}
-              disabled={loading}
-              title="刷新今日汇总"
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-500 hover:bg-slate-200/60 hover:text-[#111318] transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
-            >
-              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">刷新</span>
-            </button>
+        {/* 次动作：进货入库 */}
+        <button
+          type="button"
+          onClick={() => onStartOrder('IN')}
+          className="surface-card group flex items-center justify-between gap-4 p-5 text-left hover:shadow-[0_6px_22px_-4px_rgba(15,23,42,0.08)] active:scale-[0.99] transition-all cursor-pointer"
+        >
+          <div className="min-w-0">
+            <div className="text-base font-semibold tracking-[-0.01em] text-[#1F2329]">
+              进货入库
+            </div>
+            <div className="mt-1 text-xs text-slate-500">日常补货，自动算成本</div>
+          </div>
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#F5F6F9] text-slate-600 group-hover:bg-[#FFF2F0] group-hover:text-[#D9463B] transition-colors">
+            <ArrowDownLeft className="h-5 w-5" strokeWidth={2} />
+          </div>
+        </button>
 
-            {todayOutOrders.length > 0 ? (
+        {/* 次动作：库存盘点 */}
+        <button
+          type="button"
+          onClick={() => onStartOrder('ADJUST')}
+          className="surface-card group flex items-center justify-between gap-4 p-5 text-left hover:shadow-[0_6px_22px_-4px_rgba(15,23,42,0.08)] active:scale-[0.99] transition-all cursor-pointer"
+        >
+          <div className="min-w-0">
+            <div className="text-base font-semibold tracking-[-0.01em] text-[#1F2329]">
+              库存盘点
+            </div>
+            <div className="mt-1 text-xs text-slate-500">
+              {isBrandNewShop ? '首次启用先点这里录库存' : '核对实物，校正盈亏'}
+            </div>
+          </div>
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#F5F6F9] text-slate-600 group-hover:bg-[#FFF2F0] group-hover:text-[#D9463B] transition-colors">
+            <SlidersHorizontal className="h-5 w-5" strokeWidth={2} />
+          </div>
+        </button>
+      </section>
+
+      {/* 今日收支轻卡片（仅保留今日 3 个核心数字；更多月度/货值指标默认收起，按需展开） */}
+      <section className="surface-card overflow-hidden">
+        <div className="p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-slate-500">
+              <span className="font-semibold text-sm text-[#1F2329]">今日收支</span>
+              <span aria-hidden="true" className="text-slate-300">
+                ·
+              </span>
+              <span className="font-mono tabular-nums">
+                {stats.today_out_orders} 笔出库
+                {stats.today_out_qty > 0 ? ` / ${formatNumber(stats.today_out_qty)} 件` : ''}
+              </span>
+              {privacyMode && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
+                  <span className="text-slate-400">防窥已隐藏成本与利润</span>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3">
+              {todayOutOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowTodayOrders((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#1F2329] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <span>今日明细</span>
+                  {showTodayOrders ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => setShowTodayOrders((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-200/60 hover:text-[#111318] transition-colors whitespace-nowrap cursor-pointer"
+                onClick={() => setShowMoreStats((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#D9463B] transition-colors whitespace-nowrap cursor-pointer"
               >
-                <span>今日明细 ({todayOutOrders.length})</span>
-                {showTodayOrders ? (
+                <span>{showMoreStats ? '收起经营统计' : '更多统计'}</span>
+                {showMoreStats ? (
                   <ChevronUp className="h-3.5 w-3.5" />
                 ) : (
                   <ChevronDown className="h-3.5 w-3.5" />
                 )}
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onStartOrder('OUT')}
-                className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-600 hover:text-[#111318] transition-colors whitespace-nowrap cursor-pointer"
-              >
-                记一笔出库 <ArrowRight className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3">
-          {/* 今日销售额 */}
-          <div className="col-span-2 sm:col-span-1 p-4 sm:p-5 border-b sm:border-b-0 sm:border-r border-[#EEF0F4] flex flex-col justify-between">
-            <div className="text-xs font-medium text-slate-500">今日销售额</div>
-            <div className="mt-2 font-mono tabular-nums text-2xl sm:text-[28px] leading-none font-semibold tracking-[-0.03em] text-[#111318] truncate">
-              {formatMoney(stats.today_sales)}
             </div>
-            <div className="mt-3 text-[11px] sm:text-xs text-slate-500 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              {stats.today_out_orders === 0 ? (
-                <span className="text-slate-400">今日暂无出库单据</span>
-              ) : (
-                <>
+          </div>
+
+          {/* 3 列舒展数字 */}
+          <div className="mt-5 grid grid-cols-2 gap-5 sm:grid-cols-3">
+            <div className="col-span-2 sm:col-span-1">
+              <div className="text-xs text-slate-400">今日卖出</div>
+              <div className="mt-1.5 font-mono tabular-nums text-2xl sm:text-[30px] leading-none font-semibold tracking-[-0.03em] text-[#1F2329]">
+                {formatMoney(stats.today_sales)}
+              </div>
+              <div className="mt-2 text-xs text-slate-400">
+                {stats.today_out_orders === 0 ? (
+                  '今天还没有卖货记录'
+                ) : todayUnpaid > 0 ? (
                   <span>
-                    实收{' '}
-                    <span className="font-mono tabular-nums font-medium text-slate-700">
+                    已收{' '}
+                    <span className="font-mono tabular-nums text-slate-600">
                       {formatMoney(stats.today_paid)}
                     </span>
-                  </span>
-                  <span aria-hidden="true" className="text-slate-300">
-                    ·
-                  </span>
-                  {todayUnpaid > 0 ? (
+                    <span className="mx-1.5">·</span>
                     <span className="text-rose-600 font-medium">
-                      挂账{' '}
-                      <span className="font-mono tabular-nums">{formatMoney(todayUnpaid)}</span>
+                      挂账 {formatMoney(todayUnpaid)}
                     </span>
-                  ) : (
-                    <span className="text-slate-400">已全部结清</span>
-                  )}
-                </>
-              )}
+                  </span>
+                ) : (
+                  '今日货款已全部结清'
+                )}
+              </div>
             </div>
-          </div>
 
-          {/* 今日出库成本 */}
-          <div className="p-4 sm:p-5 border-r border-[#EEF0F4] flex flex-col justify-between">
-            <div className="text-xs font-medium text-slate-500">今日出库成本</div>
-            <div className="mt-2 font-mono tabular-nums text-xl sm:text-[26px] leading-none font-semibold tracking-[-0.03em] text-[#111318] truncate">
-              {formatMoney(stats.today_cost, privacyMode)}
+            <div>
+              <div className="text-xs text-slate-400">今日成本</div>
+              <div className="mt-1.5 font-mono tabular-nums text-xl sm:text-2xl leading-none font-semibold tracking-[-0.03em] text-[#1F2329]">
+                {formatMoney(stats.today_cost, privacyMode)}
+              </div>
+              <div className="mt-2 text-xs text-slate-400">
+                {privacyMode ? '已隐藏' : '按加权成本自动计算'}
+              </div>
             </div>
-            <div className="mt-3 text-[11px] sm:text-xs text-slate-400 truncate">
-              {privacyMode ? '防窥模式已脱敏' : '按出库加权成本快照汇总'}
-            </div>
-          </div>
 
-          {/* 今日毛利与毛利率 */}
-          <div className="p-4 sm:p-5 flex flex-col justify-between">
-            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
-              <span className="truncate">今日毛利</span>
-              <span className="font-mono tabular-nums text-[11px] text-slate-500 shrink-0">
-                毛利率{' '}
-                <span className="font-semibold text-[#111318]">
-                  {privacyMode
-                    ? '••••'
-                    : stats.today_sales > 0
-                    ? calcMarginPercent(stats.today_sales, stats.today_cost)
-                    : '—'}
-                </span>
-              </span>
-            </div>
-            <div
-              className={`mt-2 font-mono tabular-nums text-xl sm:text-[26px] leading-none font-semibold tracking-[-0.03em] truncate ${todayProfitColor}`}
-            >
-              {formatMoney(stats.today_profit, privacyMode)}
-            </div>
-            <div className="mt-3 text-[11px] sm:text-xs text-slate-400 truncate">
-              {privacyMode
-                ? '防窥模式已脱敏'
-                : stats.today_out_orders > 0
-                ? '销售额减去出库成本'
-                : '开出库单后自动计算'}
+            <div>
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                <span>今日毛利</span>
+                {!privacyMode && stats.today_sales > 0 && (
+                  <span className="font-mono tabular-nums text-slate-500">
+                    毛利率 {calcMarginPercent(stats.today_sales, stats.today_cost)}
+                  </span>
+                )}
+              </div>
+              <div
+                className={`mt-1.5 font-mono tabular-nums text-xl sm:text-2xl leading-none font-semibold tracking-[-0.03em] ${todayProfitColor}`}
+              >
+                {formatMoney(stats.today_profit, privacyMode)}
+              </div>
+              <div className="mt-2 text-xs text-slate-400">
+                {privacyMode ? '已隐藏' : '卖出金额减去成本'}
+              </div>
             </div>
           </div>
         </div>
 
-        {/* 可折叠的今日出库单据快捷明细 */}
+        {/* 渐进展开：今日出库明细 */}
         {showTodayOrders && todayOutOrders.length > 0 && (
-          <div className="border-t border-[#ECEEF2] bg-[#FAFBFD]">
-            <div className="divide-y divide-[#EEF0F4]">
-              {todayOutOrders.map((ord) => (
-                <button
-                  key={ord.id}
-                  type="button"
-                  onClick={() => onOpenOrderPrint(ord.id)}
-                  className="flex w-full items-center justify-between gap-3 px-4 sm:px-5 py-2.5 text-left text-xs hover:bg-[#F3F5F8] transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="font-mono text-slate-500 shrink-0">
-                      {ord.created_at.slice(11, 16)}
+          <div className="border-t border-[#F1F2F6] bg-[#FAFBFD] divide-y divide-[#F1F2F6]">
+            {todayOutOrders.map((ord) => (
+              <button
+                key={ord.id}
+                type="button"
+                onClick={() => onOpenOrderPrint(ord.id)}
+                className="flex w-full items-center justify-between gap-3 px-5 py-3 text-left text-xs hover:bg-[#F3F5F8] transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="font-mono text-slate-400 shrink-0">
+                    {ord.created_at.slice(11, 16)}
+                  </span>
+                  <span className="font-medium text-[#1F2329] truncate">
+                    {ord.partner_name || '散客'}
+                  </span>
+                  {ord.total_qty !== undefined && (
+                    <span className="hidden sm:inline text-slate-400 font-mono tabular-nums shrink-0">
+                      {formatNumber(ord.total_qty)} 件
                     </span>
-                    <span className="font-mono font-medium text-[#111318] shrink-0">
-                      {ord.order_no}
-                    </span>
-                    <span className="text-slate-600 truncate">
-                      {ord.partner_name || '散客 / 默认'}
-                    </span>
-                    {ord.total_qty !== undefined && (
-                      <span className="hidden sm:inline text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
-                        {ord.item_count || 0} 项 · {formatNumber(ord.total_qty)} 件
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    <PaymentStatusBadge status={ord.payment_status} />
-                    <span className="font-mono tabular-nums font-semibold text-[#111318]">
-                      {formatMoney(ord.total_amount)}
-                    </span>
-                  </div>
-                </button>
-              ))}
+                  )}
+                </div>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <PaymentStatusBadge status={ord.payment_status} />
+                  <span className="font-mono tabular-nums font-semibold text-[#1F2329]">
+                    {formatMoney(ord.total_amount)}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* 渐进展开：月度与总库存统计（平时收起，避免满屏数据压迫感） */}
+        {showMoreStats && (
+          <div className="border-t border-[#F1F2F6] bg-[#FAFBFD] px-5 py-4 sm:px-6">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 text-xs">
+              <div>
+                <div className="text-slate-400">本月卖出 ({stats.monthly_out_orders} 单)</div>
+                <div className="mt-1 font-mono tabular-nums text-base font-semibold text-[#1F2329]">
+                  {formatMoney(stats.monthly_sales)}
+                </div>
+                <div className="mt-0.5 text-slate-400">
+                  毛利{' '}
+                  <span className="font-mono tabular-nums text-emerald-700 font-medium">
+                    {formatMoney(stats.monthly_profit, privacyMode)}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-slate-400">库存货品</div>
+                <div className="mt-1 font-mono tabular-nums text-base font-semibold text-[#1F2329]">
+                  {formatNumber(stats.active_item_count)} 种
+                </div>
+                <div className="mt-0.5 text-slate-400 font-mono tabular-nums">
+                  共 {formatNumber(stats.total_qty)} 件
+                </div>
+              </div>
+
+              <div>
+                <div className="text-slate-400">库存总货值</div>
+                <div className="mt-1 font-mono tabular-nums text-base font-semibold text-[#1F2329]">
+                  {formatMoney(stats.total_stock_value, privacyMode)}
+                </div>
+                <div className="mt-0.5 text-slate-400">
+                  {privacyMode ? '防窥已隐藏' : '按加权成本折算'}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-slate-400">往来挂账</div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-slate-400">应收</span>
+                  <span className="font-mono tabular-nums text-sm font-semibold text-rose-600">
+                    {formatMoney(stats.total_receivable)}
+                  </span>
+                </div>
+                <div className="mt-0.5 flex items-baseline gap-2">
+                  <span className="text-slate-400">应付</span>
+                  <span className="font-mono tabular-nums text-xs font-medium text-amber-700">
+                    {formatMoney(stats.total_payable)}
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
         )}
       </section>
 
-      {/* 顶部 4 张极简指标卡（手机端 2x2 紧凑网格，桌面端 4 列） */}
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <div className="surface-card p-3.5 sm:p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-medium text-slate-500">
-            <span className="truncate">在管商品 / 库存</span>
-            <Package className="h-3.5 w-3.5 text-slate-400 shrink-0" strokeWidth={1.85} />
-          </div>
-          <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-            <span className="font-mono tabular-nums text-xl sm:text-[26px] leading-none font-semibold tracking-[-0.03em] text-[#111318]">
-              {formatNumber(stats.active_item_count)}
-              <span className="ml-1 text-[11px] sm:text-xs font-sans font-normal tracking-normal text-slate-400">
-                种
-              </span>
-            </span>
-            <span className="font-mono tabular-nums text-xs sm:text-sm font-medium text-slate-600">
-              {formatNumber(stats.total_qty)} 件
-            </span>
-          </div>
-          <div className="mt-3 pt-2.5 border-t border-[#EEF0F4] text-[11px] sm:text-xs text-slate-400 flex items-center justify-between">
-            <span>缺货 {stats.out_of_stock_count}</span>
-            <span>低库存 {stats.low_stock_count}</span>
-          </div>
-        </div>
-
-        <div className="surface-card p-3.5 sm:p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-medium text-slate-500">
-            <span className="truncate">库存总货值</span>
-            {privacyMode ? (
-              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 shrink-0">
-                防窥
-              </span>
-            ) : (
-              <Wallet className="h-3.5 w-3.5 text-slate-400 shrink-0" strokeWidth={1.85} />
-            )}
-          </div>
-          <div className="mt-2.5 font-mono tabular-nums text-xl sm:text-[26px] leading-none font-semibold tracking-[-0.03em] text-[#111318] truncate">
-            {formatMoney(stats.total_stock_value, privacyMode)}
-          </div>
-          <div className="mt-3 pt-2.5 border-t border-[#EEF0F4] text-[11px] sm:text-xs text-slate-400 truncate">
-            按移动加权成本实时折算
-          </div>
-        </div>
-
-        <div className="surface-card p-3.5 sm:p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-medium text-slate-500">
-            <span className="inline-flex items-center gap-1.5 truncate">
-              <BarChart3 className="h-3.5 w-3.5 text-slate-400 shrink-0" strokeWidth={1.85} />
-              <span className="truncate">本月销售额</span>
-            </span>
-            <span className="font-mono tabular-nums text-[10px] sm:text-[11px] text-slate-400 shrink-0">
-              {stats.monthly_out_orders} 单
-            </span>
-          </div>
-          <div className="mt-2.5 font-mono tabular-nums text-xl sm:text-[26px] leading-none font-semibold tracking-[-0.03em] text-[#111318] truncate">
-            {formatMoney(stats.monthly_sales)}
-          </div>
-          <div className="mt-3 pt-2.5 border-t border-[#EEF0F4] flex items-center justify-between gap-1 text-[11px] sm:text-xs">
-            <span className="text-slate-500 shrink-0">本月毛利</span>
-            <span className="font-mono tabular-nums font-semibold text-emerald-700 truncate">
-              {formatMoney(stats.monthly_profit, privacyMode)}
-            </span>
-          </div>
-        </div>
-
-        <div className="surface-card p-3.5 sm:p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-medium text-slate-500">
-              <span className="inline-flex items-center gap-1.5 truncate">
-                <ReceiptText className="h-3.5 w-3.5 text-slate-400 shrink-0" strokeWidth={1.85} />
-                <span className="truncate">往来挂账</span>
-              </span>
+      {/* 下方双栏清单：左侧「今日待办」，右侧「最近记录」（像清单而非复杂报表） */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* 左侧：今日待办（补货、收账、新手上手） */}
+        <section className="surface-card overflow-hidden flex flex-col">
+          <div className="surface-header flex items-center justify-between px-5 py-3.5">
+            <div className="flex items-center gap-2">
+              <ClipboardCheck className="h-4 w-4 text-[#D9463B] shrink-0" strokeWidth={2} />
+              <h2 className="text-sm font-semibold text-[#1F2329]">需要留意</h2>
+              {todoCount > 0 && (
+                <span className="text-xs font-mono tabular-nums text-slate-400">
+                  {todoCount} 项
+                </span>
+              )}
+            </div>
+            {lowStockItems.length > 0 && (
               <button
                 type="button"
-                onClick={onGoUnpaidOrders}
-                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500 hover:text-[#111318] transition-colors shrink-0 cursor-pointer"
+                onClick={onGoInventoryAlert}
+                className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-400 hover:text-[#1F2329] transition-colors cursor-pointer"
               >
-                核销 <ArrowRight className="h-3 w-3" />
+                全部货品 <ArrowRight className="h-3 w-3" />
               </button>
-            </div>
-            <div className="mt-2 flex items-baseline justify-between gap-1">
-              <span className="text-[11px] sm:text-xs text-slate-500 shrink-0">应收</span>
-              <span className="font-mono tabular-nums text-base sm:text-lg font-semibold tracking-[-0.02em] text-rose-600 truncate">
-                {formatMoney(stats.total_receivable)}
-              </span>
-            </div>
-            <div className="mt-1 flex items-baseline justify-between gap-1">
-              <span className="text-[11px] sm:text-xs text-slate-500 shrink-0">应付</span>
-              <span className="font-mono tabular-nums text-xs sm:text-sm font-medium text-amber-700 truncate">
-                {formatMoney(stats.total_payable)}
-              </span>
-            </div>
-          </div>
-          <div className="mt-2.5 pt-2.5 border-t border-[#EEF0F4] flex items-center justify-between text-[11px] sm:text-xs">
-            <span className="text-slate-500">库存预警</span>
-            <button
-              type="button"
-              onClick={onGoInventoryAlert}
-              className={`inline-flex items-center gap-0.5 font-mono tabular-nums font-medium hover:underline cursor-pointer ${
-                stats.alert_count > 0 ? 'text-amber-700' : 'text-slate-500'
-              }`}
-            >
-              {stats.alert_count} 项 <ArrowRight className="h-3 w-3" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* 下方两栏：低库存预警清单 + 最近 10 笔出入库单据 */}
-      <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">
-        {/* 左侧：低库存预警清单 */}
-        <section className="surface-card overflow-hidden flex flex-col">
-          <div className="surface-header flex items-center justify-between px-4 sm:px-5 py-3">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" strokeWidth={1.85} />
-              <h2 className="text-sm font-semibold text-[#111318]">低库存预警清单</h2>
-              <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600">
-                {data!.lowStockItems.length}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onGoInventoryAlert}
-              className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-500 hover:text-[#111318] transition-colors cursor-pointer"
-            >
-              查看全部 <ArrowRight className="h-3 w-3" />
-            </button>
+            )}
           </div>
 
-          {data!.lowStockItems.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center py-12 text-center px-4">
-              <CheckCircle2 className="h-7 w-7 text-emerald-500/75 mb-2" strokeWidth={1.65} />
-              <p className="text-sm font-medium text-slate-600">当前无缺货或低库存商品</p>
-              <p className="mt-1 text-xs text-slate-400">
-                在商品档案中设置「低库存预警值」后，低于阈值会自动出现在此清单
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* 移动端卡片列表 */}
-              <div className="md:hidden divide-y divide-[#EEF0F4]">
-                {data!.lowStockItems.map((item) => (
-                  <div
-                    key={item.id}
-                    onClick={() => onSelectItem(item.id)}
-                    className="p-3.5 active:bg-[#F8F9FB] flex items-center justify-between gap-3 transition-colors"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-sm font-medium text-[#111318] truncate">
-                          {item.name}
-                        </span>
-                        <StockStatusBadge
-                          currentQty={item.current_qty}
-                          minStock={item.min_stock}
-                        />
-                      </div>
-                      <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">
-                        <span className="font-semibold text-[#111318]">
-                          余 {formatNumber(item.current_qty)} {item.unit}
-                        </span>
-                        <span className="text-slate-400">
-                          / 预警 {formatNumber(item.min_stock)}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-400 truncate">
-                        {item.location_name || '未分配'}
-                        {item.spec ? ` · ${item.spec}` : ''}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onQuickRestock(item);
-                      }}
-                      className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium shrink-0 whitespace-nowrap"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      补货
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              {/* 桌面端表格 */}
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="border-b border-[#ECEEF2] bg-white text-slate-500">
-                    <tr>
-                      <th className="px-5 py-2.5 text-left font-medium">品名 / 库区</th>
-                      <th className="px-3 py-2.5 text-right font-medium">当前库存</th>
-                      <th className="px-3 py-2.5 text-right font-medium">预警线</th>
-                      <th className="px-3 py-2.5 text-center font-medium">状态</th>
-                      <th className="px-5 py-2.5 text-right font-medium">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EEF0F4]">
-                    {data!.lowStockItems.map((item) => (
-                      <tr key={item.id} className="hover:bg-[#F8F9FB] transition-colors">
-                        <td className="px-5 py-3">
-                          <button
-                            type="button"
-                            onClick={() => onSelectItem(item.id)}
-                            className="text-left group cursor-pointer"
-                          >
-                            <div className="font-medium text-[#111318] group-hover:underline">
-                              {item.name}
-                            </div>
-                            <div className="text-[11px] text-slate-400 mt-0.5">
-                              {item.location_name || '未分配'}
-                              {item.spec ? ` · ${item.spec}` : ''}
-                            </div>
-                          </button>
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono tabular-nums font-semibold text-[#111318] whitespace-nowrap">
-                          {formatNumber(item.current_qty)} {item.unit}
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                          {formatNumber(item.min_stock)} {item.unit}
-                        </td>
-                        <td className="px-3 py-3 text-center">
-                          <StockStatusBadge
-                            currentQty={item.current_qty}
-                            minStock={item.min_stock}
-                          />
-                        </td>
-                        <td className="px-5 py-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => onQuickRestock(item)}
-                            className="btn-secondary inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                          >
-                            <Plus className="h-3 w-3" />
-                            补货
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </section>
-
-        {/* 右侧：最近 10 笔出入库单据 */}
-        <section className="surface-card overflow-hidden flex flex-col">
-          <div className="surface-header flex items-center justify-between px-4 sm:px-5 py-3">
-            <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
-              <h2 className="text-sm font-semibold text-[#111318]">最近 10 笔出入库单据</h2>
-            </div>
-            <button
-              type="button"
-              onClick={onGoUnpaidOrders}
-              className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-500 hover:text-[#111318] transition-colors cursor-pointer"
-            >
-              单据管理 <ArrowRight className="h-3 w-3" />
-            </button>
-          </div>
-
-          {data!.recentOrders.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center py-12 text-center px-4">
-              <ClipboardList className="h-7 w-7 text-slate-300 mb-2" strokeWidth={1.65} />
-              <p className="text-sm font-medium text-slate-600">暂无出入库单据</p>
-              <p className="mt-1 text-xs text-slate-400">
-                首次上线请先通过「期初盘点」录入货架现有库存，日常新进货再走「采购入库」
+          {isBrandNewShop ? (
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-slate-500">
+                第一次用？按这两步就能轻松记账：
               </p>
               <button
                 type="button"
                 onClick={() => onStartOrder('ADJUST')}
-                className="btn-primary mt-3.5 rounded-lg px-4 py-2 text-xs font-medium cursor-pointer"
+                className="flex w-full items-center justify-between gap-3 rounded-xl bg-[#FAFBFD] hover:bg-[#FFF2F0]/60 px-4 py-3.5 text-left transition-colors cursor-pointer"
               >
-                录入首次期初盘点
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-[#1F2329]">
+                    1. 盘点登记现在手头有的货
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-400">
+                    先把货品建档或录个期初库存，不用记成采购账
+                  </div>
+                </div>
+                <ArrowRight className="h-4 w-4 text-[#D9463B] shrink-0" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartOrder('OUT')}
+                className="flex w-full items-center justify-between gap-3 rounded-xl bg-[#FAFBFD] hover:bg-[#F3F5F8] px-4 py-3.5 text-left transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-[#1F2329]">
+                    2. 以后卖货直接点「卖货出库」
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-400">
+                    拼音搜货点几下，自动扣库存并算出今天赚了多少
+                  </div>
+                </div>
+                <ArrowRight className="h-4 w-4 text-slate-400 shrink-0" />
               </button>
             </div>
+          ) : todoCount === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center py-12 text-center px-5">
+              <CheckCircle2 className="h-8 w-8 text-emerald-500/75 mb-2.5" strokeWidth={1.65} />
+              <p className="text-sm font-medium text-[#1F2329]">今天都很稳妥，没有待办提醒</p>
+              <p className="mt-1 text-xs text-slate-400">
+                库存充足，也没有未结清的挂账
+              </p>
+            </div>
           ) : (
-            <>
-              {/* 移动端卡片列表 */}
-              <div className="md:hidden divide-y divide-[#EEF0F4]">
-                {data!.recentOrders.map((ord) => (
-                  <div
-                    key={ord.id}
-                    onClick={() => onOpenOrderPrint(ord.id)}
-                    className="p-3.5 active:bg-[#F8F9FB] space-y-1.5 transition-colors"
+            <div className="divide-y divide-[#F1F2F6]">
+              {/* 应收提醒 */}
+              {stats.total_receivable > 0 && (
+                <div className="flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-[#FAFBFD] transition-colors">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                      <ReceiptText className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[#1F2329] truncate">
+                        客户还有{' '}
+                        <span className="font-mono tabular-nums font-semibold text-rose-600">
+                          {formatMoney(stats.total_receivable)}
+                        </span>{' '}
+                        未结清
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">记得跟进收款核销</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onGoUnpaidOrders}
+                    className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium shrink-0 whitespace-nowrap cursor-pointer"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <OrderTypeBadge type={ord.order_type} />
-                        <span className="text-sm font-medium text-[#111318] truncate">
-                          {ord.partner_name || '默认 / 散客'}
+                    去收款
+                  </button>
+                </div>
+              )}
+
+              {/* 应付提醒 */}
+              {stats.total_payable > 0 && (
+                <div className="flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-[#FAFBFD] transition-colors">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+                      <ReceiptText className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[#1F2329] truncate">
+                        待付供应商{' '}
+                        <span className="font-mono tabular-nums font-semibold text-amber-700">
+                          {formatMoney(stats.total_payable)}
                         </span>
                       </div>
-                      <span className="font-mono tabular-nums text-sm font-semibold text-[#111318] shrink-0">
-                        {formatMoney(ord.total_amount, privacyMode && ord.order_type === 'IN')}
+                      <div className="text-xs text-slate-400 mt-0.5">可在单据账本里登记付款</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onGoUnpaidOrders}
+                    className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium shrink-0 whitespace-nowrap cursor-pointer"
+                  >
+                    去查看
+                  </button>
+                </div>
+              )}
+
+              {/* 低库存货品清单（最多展示 6 条，极简清单风格） */}
+              {lowStockItems.slice(0, 6).map((item) => (
+                <div
+                  key={item.id}
+                  onClick={() => onSelectItem(item.id)}
+                  className="flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-[#FAFBFD] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                        item.current_qty <= 0
+                          ? 'bg-rose-50 text-rose-600'
+                          : 'bg-amber-50 text-amber-600'
+                      }`}
+                    >
+                      <AlertCircle className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[#1F2329] truncate">
+                        {item.name}
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums truncate">
+                        {item.current_qty <= 0 ? '已缺货' : `仅剩 ${formatNumber(item.current_qty)} ${item.unit}`}
+                        <span className="mx-1.5 font-sans">·</span>
+                        预警线 {formatNumber(item.min_stock)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onQuickRestock(item);
+                    }}
+                    className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium shrink-0 whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    补货
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* 右侧：最近记录（清爽动态列表，点一下直接看单据/打印） */}
+        <section className="surface-card overflow-hidden flex flex-col">
+          <div className="surface-header flex items-center justify-between px-5 py-3.5">
+            <div className="flex items-center gap-2">
+              <Clock className="h-4 w-4 text-slate-400 shrink-0" strokeWidth={2} />
+              <h2 className="text-sm font-semibold text-[#1F2329]">最近记录</h2>
+            </div>
+            <button
+              type="button"
+              onClick={onGoUnpaidOrders}
+              className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-400 hover:text-[#1F2329] transition-colors cursor-pointer"
+            >
+              全部账本 <ArrowRight className="h-3 w-3" />
+            </button>
+          </div>
+
+          {recentOrders.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center py-12 text-center px-5">
+              <p className="text-sm font-medium text-slate-600">还没有开过单</p>
+              <p className="mt-1 text-xs text-slate-400">
+                点上面任意快捷卡片记一笔，记录就会出现在这里
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F1F2F6]">
+              {recentOrders.slice(0, 7).map((ord) => (
+                <button
+                  key={ord.id}
+                  type="button"
+                  onClick={() => onOpenOrderPrint(ord.id)}
+                  className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left hover:bg-[#FAFBFD] transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <OrderTypeBadge type={ord.order_type} />
+                      <span className="text-sm font-medium text-[#1F2329] truncate">
+                        {ord.partner_name || (ord.order_type === 'OUT' ? '散客' : '默认')}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                      <span className="font-mono truncate">
-                        {ord.order_no} · {formatDateTime(ord.created_at)}
-                      </span>
+                    <div className="mt-1 text-xs text-slate-400 font-mono tabular-nums truncate">
+                      {formatDateTime(ord.created_at)}
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <div className="font-mono tabular-nums text-sm font-semibold text-[#1F2329]">
+                      {formatMoney(ord.total_amount, privacyMode && ord.order_type === 'IN')}
+                    </div>
+                    <div className="mt-0.5 flex justify-end">
                       <PaymentStatusBadge status={ord.payment_status} />
                     </div>
                   </div>
-                ))}
-              </div>
-
-              {/* 桌面端表格 */}
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="border-b border-[#ECEEF2] bg-white text-slate-500">
-                    <tr>
-                      <th className="px-5 py-2.5 text-left font-medium">单号 / 时间</th>
-                      <th className="px-3 py-2.5 text-left font-medium">类型 / 往来</th>
-                      <th className="px-3 py-2.5 text-right font-medium">金额</th>
-                      <th className="px-5 py-2.5 text-right font-medium">结算</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EEF0F4]">
-                    {data!.recentOrders.map((ord) => (
-                      <tr
-                        key={ord.id}
-                        onClick={() => onOpenOrderPrint(ord.id)}
-                        className="hover:bg-[#F8F9FB] transition-colors cursor-pointer"
-                      >
-                        <td className="px-5 py-3">
-                          <div className="font-mono font-medium text-[#111318]">{ord.order_no}</div>
-                          <div className="font-mono text-[11px] text-slate-400 mt-0.5">
-                            {formatDateTime(ord.created_at)}
-                          </div>
-                        </td>
-                        <td className="px-3 py-3">
-                          <div className="flex items-center gap-1.5">
-                            <OrderTypeBadge type={ord.order_type} />
-                            <span className="truncate max-w-[140px] text-slate-700 font-medium">
-                              {ord.partner_name || '默认 / 散客'}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono tabular-nums font-semibold text-[#111318] whitespace-nowrap">
-                          {formatMoney(
-                            ord.total_amount,
-                            privacyMode && ord.order_type === 'IN'
-                          )}
-                        </td>
-                        <td className="px-5 py-3 text-right whitespace-nowrap">
-                          <PaymentStatusBadge status={ord.payment_status} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
+                </button>
+              ))}
+            </div>
           )}
         </section>
       </div>

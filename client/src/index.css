@@ -9,8 +9,8 @@
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #f6f7f9;
-    color: #111318;
+    background-color: #f7f8fa;
+    color: #1f2329;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -22,125 +22,128 @@
     text-align: right;
   }
 
-  /* 精致克制的自定义滚动条 */
+  /* 极简轻柔滚动条 */
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(15, 23, 42, 0.14);
+    background: rgba(31, 35, 41, 0.12);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(15, 23, 42, 0.26);
+    background: rgba(31, 35, 41, 0.24);
   }
 }
 
 @layer components {
-  /* 高质感白色悬浮卡片：复合光学边线 + 极轻漫射阴影 */
+  /* 番茄ToDo 风轻盈纯白大圆角卡片：无厚重边框，极轻漫射投影 */
   .surface-card {
     background-color: #ffffff;
-    border-radius: 0.75rem;
+    border-radius: 1rem;
     box-shadow:
-      0 1px 2px rgba(15, 23, 42, 0.04),
-      0 0 0 1px rgba(15, 23, 42, 0.065);
+      0 2px 12px -2px rgba(15, 23, 42, 0.045),
+      0 0 0 1px rgba(15, 23, 42, 0.04);
   }
 
-  /* 工具筛选栏容器：轻微内嵌的浅灰质感托盘 */
+  /* 工具筛选栏容器：清透纯白浮层 */
   .surface-toolbar {
     background-color: #ffffff;
-    border-radius: 0.75rem;
+    border-radius: 1rem;
     box-shadow:
-      0 1px 2px rgba(15, 23, 42, 0.03),
-      0 0 0 1px rgba(15, 23, 42, 0.065);
+      0 2px 10px -2px rgba(15, 23, 42, 0.04),
+      0 0 0 1px rgba(15, 23, 42, 0.04);
   }
 
-  /* 表头 / 分区标题栏 */
+  /* 卡片顶部标题栏：与卡片融为一体的纯白极简留白 + 细发丝底线 */
   .surface-header {
-    background-color: #fafbfc;
-    border-bottom: 1px solid #eceef2;
+    background-color: #ffffff;
+    border-bottom: 1px solid #f1f2f6;
   }
 
-  /* 主操作按钮：曜石黑 + 顶部 1px 柔和光泽 */
+  /* 主操作按钮：番茄珊瑚红（WCAG AA 对比度达标）+ 轻柔光泽 */
   .btn-primary {
-    background: linear-gradient(180deg, #1b1f27 0%, #111318 100%);
+    background: linear-gradient(180deg, #e25146 0%, #d9463b 100%);
     color: #ffffff;
     box-shadow:
-      0 1px 2px rgba(15, 23, 42, 0.18),
-      0 0 0 1px rgba(15, 23, 42, 0.9),
-      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      0 2px 8px -2px rgba(217, 70, 59, 0.34),
+      0 0 0 1px rgba(200, 56, 46, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18);
     transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
   }
   .btn-primary:hover:not(:disabled) {
-    background: linear-gradient(180deg, #272c38 0%, #181c24 100%);
+    background: linear-gradient(180deg, #d9463b 0%, #c83a30 100%);
     box-shadow:
-      0 2px 6px rgba(15, 23, 42, 0.2),
-      0 0 0 1px rgba(15, 23, 42, 0.95),
-      inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      0 4px 12px -2px rgba(217, 70, 59, 0.4),
+      0 0 0 1px rgba(190, 48, 39, 0.3),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
   }
   .btn-primary:active:not(:disabled) {
     transform: scale(0.985);
   }
 
-  /* 次操作按钮：瓷白实体质感 + 细腻边框 */
+  /* 次操作按钮：轻盈纯白 + 细微冷灰边线 */
   .btn-secondary {
     background-color: #ffffff;
-    color: #1f2430;
+    color: #374151;
     box-shadow:
-      0 1px 2px rgba(15, 23, 42, 0.04),
-      0 0 0 1px rgba(15, 23, 42, 0.1);
-    transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease, box-shadow 140ms ease;
+      0 1px 2px rgba(15, 23, 42, 0.03),
+      0 0 0 1px rgba(15, 23, 42, 0.08);
+    transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
   }
   .btn-secondary:hover:not(:disabled) {
     background-color: #f9fafb;
+    color: #1f2329;
     box-shadow:
-      0 1px 3px rgba(15, 23, 42, 0.07),
-      0 0 0 1px rgba(15, 23, 42, 0.16);
+      0 2px 5px rgba(15, 23, 42, 0.05),
+      0 0 0 1px rgba(15, 23, 42, 0.13);
   }
   .btn-secondary:active:not(:disabled) {
     transform: scale(0.985);
   }
 
-  /* 分段控制轨道 + 浮起高亮项（类似 macOS / Linear 质感） */
+  /* 分段控制轨道：柔和浅灰圆角轨道 + 纯白轻浮高亮 */
   .segmented-track {
-    background-color: #eef0f4;
+    background-color: #f2f3f6;
     padding: 3px;
-    border-radius: 0.625rem;
-    box-shadow: inset 0 1px 1.5px rgba(15, 23, 42, 0.05);
+    border-radius: 0.75rem;
   }
   .segmented-btn-active {
     background-color: #ffffff;
-    color: #111318;
+    color: #1f2329;
+    border-radius: 0.5625rem;
     box-shadow:
-      0 1px 2.5px rgba(15, 23, 42, 0.09),
-      0 0 0 0.5px rgba(15, 23, 42, 0.06);
+      0 1px 4px rgba(15, 23, 42, 0.08),
+      0 0 0 0.5px rgba(15, 23, 42, 0.04);
   }
   .segmented-btn-idle {
-    color: #5b6475;
+    color: #6b7280;
+    border-radius: 0.5625rem;
   }
   .segmented-btn-idle:hover {
-    color: #111318;
+    color: #1f2329;
   }
 
-  /* 表单输入框：细腻内阴影 + 柔和聚焦光环 */
+  /* 表单输入框：清透极简填充，聚焦转纯白并亮起柔和番茄红光环 */
   .field-input {
-    background-color: #ffffff;
-    border: 1px solid #dde1e7;
-    border-radius: 0.5rem;
-    color: #111318;
-    box-shadow: 0 1px 1.5px rgba(15, 23, 42, 0.02);
+    background-color: #f8f9fb;
+    border: 1px solid #e6e8ee;
+    border-radius: 0.625rem;
+    color: #1f2329;
     transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
   }
   .field-input:hover:not(:focus) {
-    border-color: #c8ced8;
+    border-color: #d5d9e2;
+    background-color: #ffffff;
   }
   .field-input:focus {
     outline: none;
-    border-color: #111318;
-    box-shadow: 0 0 0 3px rgba(17, 19, 24, 0.08);
+    background-color: #ffffff;
+    border-color: #d9463b;
+    box-shadow: 0 0 0 3px rgba(217, 70, 59, 0.12);
   }
 
   /* 抽屉与弹窗细腻入场动画 */
