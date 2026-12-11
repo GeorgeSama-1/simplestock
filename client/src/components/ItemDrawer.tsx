@@ -66,9 +66,11 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
   const [quickSubmitting, setQuickSubmitting] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
 
-  const loadDetail = useCallback(async (id: number) => {
+  const loadDetail = useCallback(async (id: number, preserveFeedback = false) => {
     setLoading(true);
-    setFeedback(null);
+    if (!preserveFeedback) {
+      setFeedback(null);
+    }
     try {
       const res = await api.getItemDetail(id);
       const it = res.data;
@@ -88,7 +90,9 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
       setLocationId(it.location_id ? String(it.location_id) : '');
       setNote(it.note);
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : '加载失败' });
+      if (!preserveFeedback) {
+        setFeedback({ type: 'err', text: err instanceof Error ? err.message : '加载失败' });
+      }
     } finally {
       setLoading(false);
     }
@@ -161,39 +165,43 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
     setQuickSubmitting(true);
     setFeedback(null);
     try {
-      if (quickMode === 'ADJUST') {
-        await api.createOrder({
-          order_type: 'ADJUST',
-          note: quickNote.trim() || '台账抽屉快捷盘点',
-          lines: [
-            {
-              item_id: item.id,
-              actual_qty: Number(quickQty),
-              note: quickNote.trim(),
-            },
-          ],
-        });
-      } else {
-        await api.createOrder({
-          order_type: quickMode,
-          payment_mode: 'PAID',
-          note: quickNote.trim() || `台账快捷${quickMode === 'IN' ? '入库' : '出库'}`,
-          lines: [
-            {
-              item_id: item.id,
-              qty: Number(quickQty),
-              unit_price: Number(quickPrice) || 0,
-              note: quickNote.trim(),
-            },
-          ],
-        });
+      try {
+        if (quickMode === 'ADJUST') {
+          await api.createOrder({
+            order_type: 'ADJUST',
+            note: quickNote.trim() || '台账抽屉快捷盘点',
+            lines: [
+              {
+                item_id: item.id,
+                actual_qty: Number(quickQty),
+                note: quickNote.trim(),
+              },
+            ],
+          });
+        } else {
+          await api.createOrder({
+            order_type: quickMode,
+            payment_mode: 'PAID',
+            note: quickNote.trim() || `台账快捷${quickMode === 'IN' ? '入库' : '出库'}`,
+            lines: [
+              {
+                item_id: item.id,
+                qty: Number(quickQty),
+                unit_price: Number(quickPrice) || 0,
+                note: quickNote.trim(),
+              },
+            ],
+          });
+        }
+      } catch (err) {
+        setFeedback({ type: 'err', text: err instanceof Error ? err.message : '操作失败' });
+        return;
       }
+
       setQuickMode(null);
       setFeedback({ type: 'ok', text: '库存变动已提交并写入流水' });
-      await loadDetail(item.id);
+      await loadDetail(item.id, true);
       onUpdated();
-    } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : '操作失败' });
     } finally {
       setQuickSubmitting(false);
     }

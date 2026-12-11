@@ -91,16 +91,20 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
   }, [initialMode]);
 
   const loadReferenceData = useCallback(async () => {
-    const [locs, cats, parts] = await Promise.all([
-      api.getLocations(),
-      api.getCategories(),
-      api.getPartners({
-        type: mode === 'OUT' ? 'CUSTOMER' : mode === 'IN' ? 'SUPPLIER' : 'ALL',
-      }),
-    ]);
-    setLocations(locs);
-    setCategories(cats);
-    setPartners(parts);
+    try {
+      const [locs, cats, parts] = await Promise.all([
+        api.getLocations(),
+        api.getCategories(),
+        api.getPartners({
+          type: mode === 'OUT' ? 'CUSTOMER' : mode === 'IN' ? 'SUPPLIER' : 'ALL',
+        }),
+      ]);
+      setLocations(locs);
+      setCategories(cats);
+      setPartners(parts);
+    } catch {
+      // ignore transient reference data load errors
+    }
   }, [mode]);
 
   useEffect(() => {
@@ -108,8 +112,12 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
   }, [loadReferenceData]);
 
   const loadFrequent = useCallback(async () => {
-    const list = await api.getFrequentItems(sideCategory || undefined, 40);
-    setFrequentItems(list);
+    try {
+      const list = await api.getFrequentItems(sideCategory || undefined, 40);
+      setFrequentItems(list);
+    } catch {
+      // ignore transient frequent list load errors
+    }
   }, [sideCategory]);
 
   useEffect(() => {
@@ -217,6 +225,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
   }, [preloadItem, addItemToOrder, onClearPreload]);
 
   const handleSwitchPriceTier = (tier: 'sale' | 'wholesale') => {
+    if (tier === priceTier) return;
     setPriceTier(tier);
     if (mode === 'OUT') {
       setLines((prev) =>
@@ -229,6 +238,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
   };
 
   const handleSwitchMode = (nextMode: OrderType) => {
+    if (nextMode === mode) return;
     setMode(nextMode);
     setSelectedPartner(null);
     setPartnerQuery('');
@@ -413,20 +423,27 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         };
       });
 
-      const created = await api.createOrder({
-        order_type: mode,
-        partner_id: selectedPartner?.id ?? null,
-        partner_name: selectedPartner ? selectedPartner.name : partnerQuery.trim(),
-        payment_mode: mode === 'IN' || mode === 'OUT' ? paymentMode : undefined,
-        paid_amount: mode === 'IN' || mode === 'OUT' ? effectivePaid : undefined,
-        total_amount_override:
-          (mode === 'IN' || mode === 'OUT') && customTotal.trim() !== ''
-            ? effectiveTotal
-            : undefined,
-        note: orderNote.trim(),
-        lines: payloadLines,
-      });
+      let created: StockOrderDetail;
+      try {
+        created = await api.createOrder({
+          order_type: mode,
+          partner_id: selectedPartner?.id ?? null,
+          partner_name: selectedPartner ? selectedPartner.name : partnerQuery.trim(),
+          payment_mode: mode === 'IN' || mode === 'OUT' ? paymentMode : undefined,
+          paid_amount: mode === 'IN' || mode === 'OUT' ? effectivePaid : undefined,
+          total_amount_override:
+            (mode === 'IN' || mode === 'OUT') && customTotal.trim() !== ''
+              ? effectiveTotal
+              : undefined,
+          note: orderNote.trim(),
+          lines: payloadLines,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '保存单据失败');
+        return;
+      }
 
+      // 单据已成功落库，重置表单并独立刷新货品列表（刷新失败绝不覆盖已保存状态或误报保存错误）
       setLastCreatedOrder(created);
       setLines([]);
       setCustomTotal('');
@@ -434,12 +451,15 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
       setOrderNote('');
       setPaymentMode('PAID');
       setShowPaymentOptions(false);
-      void loadFrequent();
-      const refreshed = await api.getItems({ q: '' });
-      setSearchResults(refreshed.slice(0, 12));
       setTimeout(() => focusSearchBox(), 40);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '保存单据失败');
+
+      void loadFrequent();
+      try {
+        const refreshed = await api.getItems({ q: '' });
+        setSearchResults(refreshed.slice(0, 12));
+      } catch {
+        // ignore post-save search refresh error
+      }
     } finally {
       setSubmitting(false);
     }
