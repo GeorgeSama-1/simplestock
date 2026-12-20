@@ -1,0 +1,47 @@
+name: Build HuLab release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: hulab-production-build
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'GeorgeSama-1/simplestock'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - run: bash scripts/build-hulab.sh
+      - name: Publish tested files for the read-only ECS pull
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist/hulab
+          printf '%s\n' "$GITHUB_SHA" > REVISION
+          git init --quiet -b hulab-build .
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          gh auth setup-git
+          if git ls-remote --exit-code origin refs/heads/hulab-build >/dev/null; then
+            git fetch --depth=1 origin refs/heads/hulab-build
+            git reset --soft FETCH_HEAD
+          fi
+          git add -f app.mjs domain path REVISION
+          git commit -m "Release $GITHUB_SHA" --allow-empty
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          git push origin HEAD:refs/heads/hulab-build
