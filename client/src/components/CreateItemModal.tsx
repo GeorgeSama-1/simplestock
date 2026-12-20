@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { Item, Location } from '../types';
+import { appToast } from './AppToast';
 
 interface CreateItemModalProps {
   open: boolean;
@@ -105,6 +106,13 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
         note: note.trim(),
       });
       onCreated(created);
+      appToast.success(
+        contextMode === 'ADJUST'
+          ? `已添加「${created.name}」并加入盘点`
+          : contextMode === 'IN'
+          ? `已添加「${created.name}」并加入进货单`
+          : `已添加货品「${created.name}」`
+      );
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : '新建货品失败');
@@ -115,14 +123,18 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/30 backdrop-blur-[2px] p-4 animate-fade-in"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#0F172A]/35 backdrop-blur-[2px] sm:p-4 animate-fade-in"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-[0_24px_54px_-12px_rgba(15,23,42,0.24),0_0_0_1px_rgba(15,23,42,0.06)] animate-scale-in"
+        className="w-full sm:max-w-lg max-h-[92dvh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl bg-white shadow-[0_24px_54px_-12px_rgba(15,23,42,0.24),0_0_0_1px_rgba(15,23,42,0.06)] animate-sheet-up sm:animate-scale-in pb-safe sm:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="surface-header flex items-center justify-between px-5 py-4">
+        {/* 移动端原生底部抽屉拖拽指示条 */}
+        <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 bg-white">
+          <div className="h-1.5 w-10 rounded-full bg-slate-200" />
+        </div>
+        <div className="surface-header flex items-center justify-between px-5 py-3.5 sm:py-4 shrink-0">
           <div>
             <h2 className="text-sm font-semibold text-[#1F2329]">
               {contextMode === 'ADJUST' ? '添加盘点货品 / 品类' : '添加新货品'}

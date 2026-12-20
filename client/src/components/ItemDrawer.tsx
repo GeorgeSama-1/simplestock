@@ -17,6 +17,7 @@ import {
   formatNumber,
   formatSubUnit,
 } from '../utils/format';
+import { appToast } from './AppToast';
 import { OrderTypeBadge, StockStatusBadge } from './StatusBadge';
 
 interface ItemDrawerProps {
@@ -138,11 +139,14 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
         location_id: locationId ? Number(locationId) : null,
         note: note.trim(),
       });
-      setFeedback({ type: 'ok', text: '商品档案已更新' });
-      await loadDetail(item.id);
+      setFeedback({ type: 'ok', text: '货品信息已保存' });
+      appToast.success('货品信息已保存');
+      await loadDetail(item.id, true);
       onUpdated();
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : '更新失败' });
+      const msg = err instanceof Error ? err.message : '更新失败';
+      setFeedback({ type: 'err', text: msg });
+      appToast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -199,7 +203,8 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
       }
 
       setQuickMode(null);
-      setFeedback({ type: 'ok', text: '库存变动已提交并写入流水' });
+      setFeedback({ type: 'ok', text: '库存变动已保存' });
+      appToast.success('库存变动已保存');
       await loadDetail(item.id, true);
       onUpdated();
     } finally {
@@ -211,24 +216,31 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
     if (!item) return;
     try {
       await api.archiveItem(item.id);
+      appToast.info(`已停用「${item.name}」`);
       onUpdated();
       onClose();
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : '停用失败' });
+      const msg = err instanceof Error ? err.message : '停用失败';
+      setFeedback({ type: 'err', text: msg });
+      appToast.error(msg);
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-[#0F172A]/28 backdrop-blur-[2px] animate-fade-in"
+      className="fixed inset-0 z-40 flex items-end md:items-stretch md:justify-end bg-[#0F172A]/35 backdrop-blur-[2px] animate-fade-in"
       onClick={onClose}
     >
       <aside
-        className="flex h-full w-full max-w-xl flex-col border-l border-[#ECEEF2] bg-white shadow-[-16px_0_40px_-10px_rgba(15,23,42,0.16)] animate-slide-in-right"
+        className="flex h-[90dvh] md:h-full w-full md:max-w-xl flex-col rounded-t-3xl md:rounded-none md:border-l border-[#ECEEF2] bg-white shadow-[-16px_0_40px_-10px_rgba(15,23,42,0.16)] animate-sheet-up md:animate-slide-in-right pb-safe md:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* 移动端原生底部抽屉拖拽条 */}
+        <div className="md:hidden flex justify-center pt-2.5 pb-0.5 bg-white rounded-t-3xl shrink-0">
+          <div className="h-1.5 w-10 rounded-full bg-slate-200" />
+        </div>
         {/* Header */}
-        <div className="surface-header flex items-center justify-between gap-2 px-4 py-3 sm:px-5 sm:py-3.5">
+        <div className="surface-header flex items-center justify-between gap-2 px-4 py-3 sm:px-5 sm:py-3.5 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h2 className="truncate text-base font-semibold tracking-[-0.015em] text-[#111318]">

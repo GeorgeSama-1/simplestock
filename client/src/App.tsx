@@ -11,13 +11,13 @@ import {
   History,
   LayoutDashboard,
   Lock,
-  Menu,
   Search,
   Settings,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, setAuthToken, setUnauthorizedHandler, type AuthMode } from './api';
+import { appToast, AppToastHost } from './components/AppToast';
 import { AuthGate } from './components/AuthGate';
 import { CommandPalette } from './components/CommandPalette';
 import { OrderPrintModal } from './components/OrderPrintModal';
@@ -281,36 +281,39 @@ export default function App() {
         )}
       </aside>
 
-      {/* 移动端侧边抽屉导航 */}
+      {/* 移动端原生底部弹窗菜单（点击底栏「更多」弹出） */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-50 flex md:hidden bg-[#0F172A]/25 backdrop-blur-[2px] animate-fade-in"
+          className="fixed inset-0 z-50 flex items-end md:hidden bg-[#0F172A]/35 backdrop-blur-[2px] animate-fade-in"
           onClick={() => setMobileMenuOpen(false)}
         >
-          <aside
-            className="flex h-full w-64 flex-col bg-white border-r border-[#F0F1F5] shadow-2xl"
+          <div
+            className="animate-sheet-up w-full rounded-t-3xl bg-white pb-safe shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex h-14 items-center justify-between border-b border-[#F2F3F7] px-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-b from-[#EA584C] to-[#D9463B] text-white shadow-[0_3px_10px_-2px_rgba(217,70,59,0.4)]">
-                  <Box className="h-4 w-4" strokeWidth={2.1} />
+            <div className="flex justify-center pt-3 pb-1">
+              <div className="h-1.5 w-10 rounded-full bg-slate-200" />
+            </div>
+            <div className="flex items-center justify-between px-5 py-2.5 border-b border-[#F2F3F7]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-gradient-to-b from-[#EA584C] to-[#D9463B] text-white">
+                  <Box className="h-3.5 w-3.5" strokeWidth={2.2} />
                 </div>
-                <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#1F2329]">
-                  极简进销存
+                <span className="text-sm font-semibold text-[#1F2329] truncate">
+                  {settings.shop_name}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
-                className="rounded-xl p-2 text-slate-400 hover:bg-[#F5F6F8] hover:text-[#1F2329]"
+                className="rounded-full p-2 text-slate-400 active:bg-[#F5F6F8]"
                 aria-label="关闭菜单"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1">
-              {NAV_ITEMS.map((item) => {
+            <nav className="p-3 space-y-1">
+              {NAV_ITEMS.filter((item) => !MOBILE_PRIMARY_TABS.includes(item.id)).map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -318,42 +321,43 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => handleNavClick(item.id)}
-                    className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-all ${
+                    className={`flex w-full items-center gap-3.5 rounded-2xl px-4 py-3.5 text-sm transition-all ${
                       active
                         ? 'bg-[#FFF2F0] text-[#C8382E] font-semibold'
-                        : 'text-[#596070] font-medium active:bg-[#F5F6F8]'
+                        : 'text-[#1F2329] font-medium active:bg-[#F5F6F8]'
                     }`}
                   >
-                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#D9463B]' : 'text-[#8C93A1]'}`} />
+                    <Icon className={`h-5 w-5 shrink-0 ${active ? 'text-[#D9463B]' : 'text-slate-400'}`} />
                     <span>{item.label}</span>
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={() => void handleLockApp()}
+                className="flex w-full items-center gap-3.5 rounded-2xl px-4 py-3.5 text-sm font-medium text-slate-600 active:bg-[#F5F6F8] transition-all"
+              >
+                <Lock className="h-5 w-5 shrink-0 text-slate-400" />
+                <span>锁定应用</span>
+              </button>
             </nav>
-            <div className="border-t border-[#F2F3F7] px-4 py-3 text-xs text-slate-400 truncate">
-              {settings.shop_name}
-            </div>
-          </aside>
+          </div>
         </div>
       )}
 
       {/* 右侧主容器 */}
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
-        {/* 清透极简顶部栏 */}
-        <header className="flex h-13 md:h-15 shrink-0 items-center justify-between gap-2 border-b border-[#EFEFF4] bg-[#F7F8FA]/88 backdrop-blur-md px-3.5 sm:px-5 lg:px-8 z-20">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-white shrink-0"
-              aria-label="打开导航菜单"
-            >
-              <Menu className="h-4.5 w-4.5" />
-            </button>
-            <span className="text-[15px] font-semibold tracking-[-0.015em] text-[#1F2329] whitespace-nowrap truncate">
-              {currentNavMeta.label}
-            </span>
-          </div>
+        {/* 清透极简顶部 App 导航栏 */}
+        <header className="pt-safe shrink-0 border-b border-[#EFEFF4] bg-[#F7F8FA]/88 backdrop-blur-md z-20">
+          <div className="flex h-13 md:h-15 items-center justify-between gap-2 px-4 sm:px-5 lg:px-8">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="md:hidden flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-b from-[#EA584C] to-[#D9463B] text-white">
+                <Box className="h-3.5 w-3.5" strokeWidth={2.2} />
+              </div>
+              <span className="text-[16px] md:text-[15px] font-semibold tracking-[-0.015em] text-[#1F2329] whitespace-nowrap truncate">
+                {currentNavMeta.label}
+              </span>
+            </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
@@ -370,7 +374,11 @@ export default function App() {
             {/* 防窥模式常驻切换按钮 (Alt+H) */}
             <button
               type="button"
-              onClick={togglePrivacyMode}
+              onClick={() => {
+                const next = !privacyMode;
+                togglePrivacyMode();
+                appToast.info(next ? '防窥模式已开启，已隐藏进价与利润' : '防窥模式已关闭');
+              }}
               title="防窥模式：隐藏进价、库存货值与毛利 (快捷键 Alt+H)"
               aria-label={privacyMode ? '关闭防窥模式' : '开启防窥模式'}
               className={`inline-flex h-9 sm:h-8.5 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap cursor-pointer transition-all ${
@@ -399,22 +407,23 @@ export default function App() {
               onClick={() => void handleLockApp()}
               title="锁定系统并返回密码门禁"
               aria-label="锁定系统"
-              className="btn-secondary inline-flex h-9 w-9 sm:h-8.5 sm:w-8.5 items-center justify-center rounded-full text-xs font-medium whitespace-nowrap cursor-pointer"
+              className="btn-secondary hidden md:inline-flex h-8.5 w-8.5 items-center justify-center rounded-full text-xs font-medium whitespace-nowrap cursor-pointer"
             >
               <Lock className="h-3.5 w-3.5 text-slate-500" />
             </button>
           </div>
+          </div>
         </header>
 
         {/* 主内容视口 */}
-        <main className="flex-1 overflow-y-auto px-3.5 pt-4 pb-20 sm:px-5 sm:pt-6 sm:pb-20 md:px-7 md:py-7 lg:px-9">
+        <main className="flex-1 overflow-y-auto px-3.5 pt-4 pb-24 sm:px-5 sm:pt-6 sm:pb-24 md:px-7 md:py-7 lg:px-9">
           <div
-            className={`mx-auto ${
+            className={`mx-auto animate-page-enter ${
               activeTab === 'dashboard' || activeTab === 'quick-order'
                 ? 'max-w-[1080px]'
                 : 'max-w-[1360px]'
             }`}
-            key={refreshNonce}
+            key={`${activeTab}-${refreshNonce}`}
           >
             {activeTab === 'dashboard' && (
               <DashboardPage
@@ -481,45 +490,47 @@ export default function App() {
           </div>
         </main>
 
-        {/* 移动端底部极简纯白导航栏 */}
+        {/* 移动端底部原生 App 标签栏（适配底部安全区） */}
         <nav
           aria-label="移动端主导航"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-5 border-t border-[#F0F1F5] bg-white/95 backdrop-blur-md shadow-[0_-4px_18px_rgba(15,23,42,0.04)]"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-30 pb-safe border-t border-[#F0F1F5] bg-white/95 backdrop-blur-md shadow-[0_-4px_18px_rgba(15,23,42,0.04)]"
         >
-          {MOBILE_PRIMARY_TABS.map((tabId) => {
-            const item = NAV_ITEMS.find((n) => n.id === tabId)!;
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavClick(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                  active ? 'text-[#D9463B]' : 'text-[#8C93A1]'
-                }`}
-              >
-                {active && (
-                  <span className="absolute top-0 h-[2.5px] w-6 rounded-b-full bg-[#D9463B]" />
-                )}
-                <Icon className={`h-4.5 w-4.5 ${active ? 'stroke-[2.2]' : ''}`} />
-                <span>{item.shortLabel}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-              isSecondaryMobileTab ? 'text-[#D9463B]' : 'text-[#8C93A1]'
-            }`}
-          >
-            {isSecondaryMobileTab && (
-              <span className="absolute top-0 h-[2.5px] w-6 rounded-b-full bg-[#D9463B]" />
-            )}
-            <Ellipsis className="h-4.5 w-4.5" />
-            <span>{isSecondaryMobileTab ? currentNavMeta.shortLabel : '更多'}</span>
-          </button>
+          <div className="grid h-14 grid-cols-5">
+            {MOBILE_PRIMARY_TABS.map((tabId) => {
+              const item = NAV_ITEMS.find((n) => n.id === tabId)!;
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavClick(item.id)}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium active:scale-95 transition-all ${
+                    active ? 'text-[#D9463B]' : 'text-[#8C93A1]'
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute top-0 h-[2.5px] w-6 rounded-b-full bg-[#D9463B]" />
+                  )}
+                  <Icon className={`h-5 w-5 ${active ? 'stroke-[2.2]' : ''}`} />
+                  <span>{item.shortLabel}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium active:scale-95 transition-all ${
+                isSecondaryMobileTab ? 'text-[#D9463B]' : 'text-[#8C93A1]'
+              }`}
+            >
+              {isSecondaryMobileTab && (
+                <span className="absolute top-0 h-[2.5px] w-6 rounded-b-full bg-[#D9463B]" />
+              )}
+              <Ellipsis className="h-5 w-5" />
+              <span>{isSecondaryMobileTab ? currentNavMeta.shortLabel : '更多'}</span>
+            </button>
+          </div>
         </nav>
       </div>
 
@@ -542,6 +553,7 @@ export default function App() {
         onClose={() => setPrintOrder(null)}
       />
 
+      <AppToastHost />
       <OfflineIndicator />
     </div>
   );

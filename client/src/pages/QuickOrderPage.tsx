@@ -2,7 +2,6 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Minus,
@@ -17,6 +16,7 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
+import { appToast } from '../components/AppToast';
 import { CreateItemModal } from '../components/CreateItemModal';
 import type { Item, Location, OrderType, Partner, StockOrderDetail } from '../types';
 import { formatMoney, formatNumber } from '../utils/format';
@@ -461,12 +461,27 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
           lines: payloadLines,
         });
       } catch (err) {
-        setError(err instanceof Error ? err.message : '保存单据失败');
+        const msg = err instanceof Error ? err.message : '保存单据失败';
+        setError(msg);
+        appToast.error(msg);
         return;
       }
 
-      // 单据已成功落库，重置表单并独立刷新货品列表（刷新失败绝不覆盖已保存状态或误报保存错误）
+      // 单据已成功落库，弹出原生悬浮轻提示（附带一键打印）并独立刷新货品列表
       setLastCreatedOrder(created);
+      const toastLabel =
+        mode === 'OUT'
+          ? `已出库 · ${formatMoney(created.total_amount)}`
+          : mode === 'IN'
+          ? `已入库 · ${formatMoney(created.total_amount)}`
+          : mode === 'ADJUST'
+          ? `盘点已保存（${created.movements.length} 项）`
+          : `移库已完成（${created.movements.length} 项）`;
+      appToast.success(toastLabel, {
+        label: '打印小票',
+        onClick: () => onOpenPrintModal(created),
+      });
+
       setLines([]);
       setCustomTotal('');
       setPaidAmountInput('');
@@ -511,7 +526,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
       : `部分结清 ${formatMoney(effectivePaid)}`;
 
   return (
-    <div className="space-y-4">
+    <div className={`space-y-4 ${lines.length > 0 ? 'pb-20 md:pb-0' : ''}`}>
       {/* 顶部模式切换：纯日常中文，零英文缩写 */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="segmented-track grid grid-cols-4 w-full sm:w-auto sm:inline-flex text-xs">
@@ -546,61 +561,42 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
           })}
         </div>
 
-        {mode === 'OUT' && (
-          <div className="segmented-track inline-flex text-xs">
-            <button
-              type="button"
-              onClick={() => handleSwitchPriceTier('sale')}
-              className={`rounded-[9px] px-3 py-1 font-medium transition-all whitespace-nowrap cursor-pointer ${
-                priceTier === 'sale' ? 'segmented-btn-active' : 'segmented-btn-idle'
-              }`}
-            >
-              零售价
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSwitchPriceTier('wholesale')}
-              className={`rounded-[9px] px-3 py-1 font-medium transition-all whitespace-nowrap cursor-pointer ${
-                priceTier === 'wholesale' ? 'segmented-btn-active' : 'segmented-btn-idle'
-              }`}
-            >
-              批发价
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* 开单成功轻提示 */}
-      {lastCreatedOrder && (
-        <div className="animate-fade-in flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-emerald-50/90 ring-1 ring-inset ring-emerald-600/15 px-4 py-3 text-xs text-emerald-900">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-            <span>
-              记好了！共 {lastCreatedOrder.movements.length} 项货品，金额{' '}
-              <span className="font-mono font-semibold">
-                {formatMoney(lastCreatedOrder.total_amount)}
-              </span>
-            </span>
-          </div>
-          <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 ml-auto">
+          {lastCreatedOrder && (
             <button
               type="button"
               onClick={() => onOpenPrintModal(lastCreatedOrder)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 transition-colors cursor-pointer"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[#1F2329] whitespace-nowrap cursor-pointer"
+              title={`打印最近一笔单据 ${lastCreatedOrder.order_no}`}
             >
-              <Printer className="h-3.5 w-3.5" />
-              打印 / 导出小票
+              <Printer className="h-3.5 w-3.5 text-[#D9463B]" />
+              <span>打印刚开的单</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setLastCreatedOrder(null)}
-              className="text-emerald-700 font-medium hover:underline cursor-pointer"
-            >
-              知道了
-            </button>
-          </div>
+          )}
+          {mode === 'OUT' && (
+            <div className="segmented-track inline-flex text-xs">
+              <button
+                type="button"
+                onClick={() => handleSwitchPriceTier('sale')}
+                className={`rounded-[9px] px-3 py-1 font-medium transition-all whitespace-nowrap cursor-pointer ${
+                  priceTier === 'sale' ? 'segmented-btn-active' : 'segmented-btn-idle'
+                }`}
+              >
+                零售价
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchPriceTier('wholesale')}
+                className={`rounded-[9px] px-3 py-1 font-medium transition-all whitespace-nowrap cursor-pointer ${
+                  priceTier === 'wholesale' ? 'segmented-btn-active' : 'segmented-btn-idle'
+                }`}
+              >
+                批发价
+              </button>
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       {error && (
         <div className="rounded-2xl bg-rose-50/90 ring-1 ring-inset ring-rose-600/15 px-4 py-3 text-xs text-rose-700">
@@ -1333,6 +1329,40 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
           </div>
         </aside>
       </div>
+
+      {/* 移动端原生吸底结账条（选货后立即可在拇指区一键提交，无需来回滚屏） */}
+      {lines.length > 0 && (
+        <div className="md:hidden fixed left-0 right-0 bottom-[calc(56px+env(safe-area-inset-bottom,0px))] z-20 border-t border-[#EFEFF4] bg-white/95 backdrop-blur-md px-4 py-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] animate-fade-in">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] text-slate-400">
+                已选 <span className="font-mono font-semibold text-[#1F2329]">{lines.length}</span> 项
+              </div>
+              {(mode === 'IN' || mode === 'OUT') && (
+                <div className="font-mono tabular-nums text-base font-semibold text-[#1F2329] leading-tight">
+                  {formatMoney(effectiveTotal)}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleSubmitOrder}
+              className="btn-primary rounded-full px-5 py-2.5 text-xs font-semibold disabled:opacity-45 whitespace-nowrap cursor-pointer"
+            >
+              {submitting
+                ? '保存中...'
+                : mode === 'OUT'
+                ? '确认卖货'
+                : mode === 'IN'
+                ? '确认进货'
+                : mode === 'ADJUST'
+                ? '提交盘点'
+                : '确认移库'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 盘点 / 开单过程中快捷新建货品与品类弹窗 */}
       <CreateItemModal

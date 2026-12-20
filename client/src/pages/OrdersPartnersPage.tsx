@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
+import { appToast } from '../components/AppToast';
 import { OrderTypeBadge, PaymentStatusBadge } from '../components/StatusBadge';
 import type {
   OrderType,
@@ -153,10 +154,13 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
       const rem = Math.max(0, Number((updated.total_amount - updated.paid_amount).toFixed(2)));
       setPayAmount(rem > 0 ? String(rem) : '');
       setPayNote('');
+      appToast.success(rem === 0 ? '该笔单据已全部结清' : `已核销 ${formatMoney(amountToPay)}`);
       void loadOrders();
       void loadPartners();
     } catch (err) {
-      setPayError(err instanceof Error ? err.message : '核销失败');
+      const msg = err instanceof Error ? err.message : '核销失败';
+      setPayError(msg);
+      appToast.error(msg);
     } finally {
       setPaySubmitting(false);
     }
@@ -194,6 +198,7 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
           phone: pPhone.trim(),
           note: pNote.trim(),
         });
+        appToast.success('往来单位已更新');
       } else {
         await api.createPartner({
           name: pName.trim(),
@@ -201,16 +206,20 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
           phone: pPhone.trim(),
           note: pNote.trim(),
         });
+        appToast.success(`已添加「${pName.trim()}」`);
       }
       setShowPartnerForm(false);
       void loadPartners();
     } catch (err) {
-      setPError(err instanceof Error ? err.message : '保存失败');
+      const msg = err instanceof Error ? err.message : '保存失败';
+      setPError(msg);
+      appToast.error(msg);
     }
   };
 
   const handleDeletePartner = async (id: number) => {
     await api.deletePartner(id);
+    appToast.info('已删除往来单位');
     void loadPartners();
   };
 
@@ -752,16 +761,19 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
         </>
       )}
 
-      {/* 单据详情与收付款核销抽屉 */}
+      {/* 单据详情与收付款核销抽屉（移动端原生底部抽屉） */}
       {(selectedOrder || loadingDetail) && (
         <div
-          className="fixed inset-0 z-40 flex justify-end bg-[#0F172A]/28 backdrop-blur-[2px] animate-fade-in"
+          className="fixed inset-0 z-40 flex items-end md:items-stretch md:justify-end bg-[#0F172A]/35 backdrop-blur-[2px] animate-fade-in"
           onClick={() => setSelectedOrder(null)}
         >
           <aside
-            className="animate-slide-in-right flex h-full w-full max-w-xl flex-col bg-white shadow-[-16px_0_48px_rgba(15,23,42,0.14)] ring-1 ring-slate-900/8"
+            className="animate-sheet-up md:animate-slide-in-right flex h-[90dvh] md:h-full w-full md:max-w-xl flex-col rounded-t-3xl md:rounded-none bg-white shadow-[-16px_0_48px_rgba(15,23,42,0.14)] ring-1 ring-slate-900/8 pb-safe md:pb-0"
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="md:hidden flex justify-center pt-2.5 pb-0.5 bg-white rounded-t-3xl shrink-0">
+              <div className="h-1.5 w-10 rounded-full bg-slate-200" />
+            </div>
             {loadingDetail && !selectedOrder ? (
               <div className="p-8 text-center text-xs text-slate-400">加载单据详情...</div>
             ) : selectedOrder ? (
@@ -976,16 +988,19 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
         </div>
       )}
 
-      {/* 新建 / 编辑往来单位弹窗 */}
+      {/* 新建 / 编辑往来单位弹窗（移动端原生底部抽屉） */}
       {showPartnerForm && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/30 backdrop-blur-[2px] p-4 animate-fade-in"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#0F172A]/35 backdrop-blur-[2px] sm:p-4 animate-fade-in"
           onClick={() => setShowPartnerForm(false)}
         >
           <div
-            className="animate-scale-in w-full max-w-md rounded-xl bg-white shadow-[0_24px_60px_-12px_rgba(15,23,42,0.28),0_0_0_1px_rgba(15,23,42,0.08)] overflow-hidden"
+            className="animate-sheet-up sm:animate-scale-in w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white shadow-[0_24px_60px_-12px_rgba(15,23,42,0.28),0_0_0_1px_rgba(15,23,42,0.08)] overflow-hidden pb-safe sm:pb-0"
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 bg-white">
+              <div className="h-1.5 w-10 rounded-full bg-slate-200" />
+            </div>
             <div className="surface-header flex items-center justify-between px-5 py-3.5">
               <h3 className="text-sm font-semibold text-[#111318]">
                 {editingPartner ? '编辑往来单位' : '新建往来单位'}

@@ -14,9 +14,10 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { api, type AuthMode } from '../api';
+import { appToast } from '../components/AppToast';
 import { InstallApp } from '../components/InstallApp';
 import type { AppSettings, Location } from '../types';
 
@@ -52,13 +53,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onSettingsUpdated,
   onDatabaseRestored,
 }) => {
-  // 基础设置
+  // 基础设置（支持修改后失焦/回车自动保存，像原生 App 设置页一样免点保存按钮）
   const [shopName, setShopName] = useState('');
   const [shopPhone, setShopPhone] = useState('');
   const [shopAddress, setShopAddress] = useState('');
   const [orderFooterNote, setOrderFooterNote] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState('');
+  const savedSettingsRef = useRef<AppSettings | null>(null);
 
   // 库区管理
   const [locations, setLocations] = useState<Location[]>([]);
@@ -96,6 +98,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setShopPhone(settings.shop_phone);
     setShopAddress(settings.shop_address);
     setOrderFooterNote(settings.order_footer_note);
+    savedSettingsRef.current = settings;
     setLocations(locs);
   }, []);
 
@@ -103,22 +106,45 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     void loadAll();
   }, [loadAll]);
 
+  const persistShopSettings = useCallback(
+    async (forceToast = false) => {
+      const next: AppSettings = {
+        shop_name: shopName.trim(),
+        shop_phone: shopPhone.trim(),
+        shop_address: shopAddress.trim(),
+        order_footer_note: orderFooterNote.trim(),
+      };
+      if (!next.shop_name) return;
+      const prev = savedSettingsRef.current;
+      if (
+        !forceToast &&
+        prev &&
+        prev.shop_name === next.shop_name &&
+        prev.shop_phone === next.shop_phone &&
+        prev.shop_address === next.shop_address &&
+        prev.order_footer_note === next.order_footer_note
+      ) {
+        return;
+      }
+      setSavingSettings(true);
+      try {
+        const updated = await api.updateSettings(next);
+        savedSettingsRef.current = updated;
+        onSettingsUpdated(updated);
+        setSettingsMsg('已自动保存');
+        appToast.success('店铺信息已自动保存');
+      } catch (err) {
+        appToast.error(err instanceof Error ? err.message : '自动保存失败');
+      } finally {
+        setSavingSettings(false);
+      }
+    },
+    [shopName, shopPhone, shopAddress, orderFooterNote, onSettingsUpdated]
+  );
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingSettings(true);
-    setSettingsMsg('');
-    try {
-      const updated = await api.updateSettings({
-        shop_name: shopName,
-        shop_phone: shopPhone,
-        shop_address: shopAddress,
-        order_footer_note: orderFooterNote,
-      });
-      onSettingsUpdated(updated);
-      setSettingsMsg('抬头与打印设置已保存');
-    } finally {
-      setSavingSettings(false);
-    }
+    await persistShopSettings(true);
   };
 
   const handleAddLocation = async (e: React.FormEvent) => {
@@ -126,13 +152,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (!newLocName.trim()) return;
     setLocError('');
     try {
-      await api.createLocation({ name: newLocName.trim(), description: newLocDesc.trim() });
+      const addedName = newLocName.trim();
+      await api.createLocation({ name: addedName, description: newLocDesc.trim() });
       setNewLocName('');
       setNewLocDesc('');
       const locs = await api.getLocations();
       setLocations(locs);
+      appToast.success(`已添加库区「${addedName}」`);
     } catch (err) {
-      setLocError(err instanceof Error ? err.message : '添加库区失败');
+      const msg = err instanceof Error ? err.message : '添加库区失败';
+      setLocError(msg);
+      appToast.error(msg);
     }
   };
 
@@ -142,8 +172,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       await api.deleteLocation(id);
       const locs = await api.getLocations();
       setLocations(locs);
+      appToast.info('已删除库区');
     } catch (err) {
-      setLocError(err instanceof Error ? err.message : '删除库区失败');
+      const msg = err instanceof Error ? err.message : '删除库区失败';
+      setLocError(msg);
+      appToast.error(msg);
     }
   };
 
@@ -156,6 +189,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setLocations(next);
     const updated = await api.reorderLocations(next.map((l) => l.id));
     setLocations(updated);
+    appToast.success('库区顺序已更新');
   };
 
   // 客户端解析上传的 Excel 文件用于预览与校验
@@ -262,8 +296,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setNewPassword('');
       setConfirmNewPassword('');
       setPwdMsg({ type: 'ok', text: '访问密码已更新，其他已登录设备将自动失效' });
+      appToast.success('访问密码已更新');
     } catch (err) {
-      setPwdMsg({ type: 'err', text: err instanceof Error ? err.message : '修改密码失败' });
+      const msg = err instanceof Error ? err.message : '修改密码失败';
+      setPwdMsg({ type: 'err', text: msg });
+      appToast.error(msg);
     } finally {
       setChangingPwd(false);
     }
@@ -279,14 +316,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         type: 'ok',
         text: `${res.message}（旧库备份：data/backups/${res.backupFile}）`,
       });
+      appToast.success('数据库已恢复');
       setPendingDbFile(null);
       await loadAll();
       onDatabaseRestored();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '数据库恢复失败';
       setRestoreMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : '数据库恢复失败',
+        text: msg,
       });
+      appToast.error(msg);
     } finally {
       setRestoring(false);
     }
@@ -306,11 +346,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </p>
       </div>
 
-      {/* 1. 单据抬头与基础设置 */}
+      {/* 1. 单据抬头与基础设置（原生 App 自动保存，无需反复点击保存按钮） */}
       <section className="surface-card overflow-hidden">
-        <div className="surface-header px-4 sm:px-5 py-3 flex items-center gap-2">
-          <Store className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
-          <h2 className="text-sm font-semibold text-[#111318]">单据抬头与店铺信息</h2>
+        <div className="surface-header px-4 sm:px-5 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Store className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
+            <h2 className="text-sm font-semibold text-[#1F2329]">单据抬头与店铺信息</h2>
+          </div>
+          <span className="text-[11px] text-slate-400">
+            {savingSettings ? '正在保存...' : settingsMsg || '修改后自动保存'}
+          </span>
         </div>
         <form onSubmit={handleSaveSettings} className="p-4 sm:p-5 space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -323,6 +368,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 required
                 value={shopName}
                 onChange={(e) => setShopName(e.target.value)}
+                onBlur={() => void persistShopSettings()}
                 placeholder="显示在 A4 出库单与 80mm 小票顶部"
                 className="field-input w-full px-3 py-2 text-sm"
               />
@@ -333,6 +379,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="text"
                 value={shopPhone}
                 onChange={(e) => setShopPhone(e.target.value)}
+                onBlur={() => void persistShopSettings()}
                 placeholder="选填，印在单据抬头下方"
                 className="field-input w-full px-3 py-2 text-sm font-mono"
               />
@@ -344,6 +391,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="text"
               value={shopAddress}
               onChange={(e) => setShopAddress(e.target.value)}
+              onBlur={() => void persistShopSettings()}
               placeholder="如：农贸批发市场 B 区 18 号档口"
               className="field-input w-full px-3 py-2 text-sm"
             />
@@ -354,19 +402,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="text"
               value={orderFooterNote}
               onChange={(e) => setOrderFooterNote(e.target.value)}
+              onBlur={() => void persistShopSettings()}
               className="field-input w-full px-3 py-2 text-sm"
             />
           </div>
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-xs font-medium text-emerald-700">{settingsMsg}</span>
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="btn-primary rounded-lg px-4 py-2 text-xs disabled:opacity-50"
-            >
-              {savingSettings ? '保存中...' : '保存抬头设置'}
-            </button>
-          </div>
+          <button type="submit" className="sr-only">
+            保存抬头设置
+          </button>
         </form>
       </section>
 

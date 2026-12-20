@@ -14,6 +14,26 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+  }
+
+  /* 原生 App 触感：导航、按钮和交互控件防误选文字，输入框与数据表格仍可自由选中复制 */
+  button,
+  nav,
+  aside,
+  header {
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+
+  input,
+  textarea,
+  select {
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   .num-cell {
@@ -146,15 +166,32 @@
     box-shadow: 0 0 0 3px rgba(217, 70, 59, 0.12);
   }
 
-  /* 抽屉与弹窗细腻入场动画 */
+  /* 抽屉、底栏与页面切换细腻原生动画 */
   .animate-fade-in {
-    animation: fadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
+    animation: fadeIn 150ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .animate-slide-in-right {
-    animation: slideInRight 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    animation: slideInRight 210ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .animate-sheet-up {
+    animation: sheetUp 240ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .animate-scale-in {
     animation: scaleIn 170ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .animate-page-enter {
+    animation: pageEnter 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .animate-toast-in {
+    animation: toastIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  /* 刘海屏 / 底部安全区适配 */
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 }
 
@@ -163,18 +200,33 @@
   to { opacity: 1; }
 }
 @keyframes slideInRight {
-  from { transform: translateX(18px); opacity: 0.6; }
+  from { transform: translateX(20px); opacity: 0.7; }
   to { transform: translateX(0); opacity: 1; }
+}
+@keyframes sheetUp {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
 }
 @keyframes scaleIn {
   from { transform: scale(0.97) translateY(4px); opacity: 0; }
   to { transform: scale(1) translateY(0); opacity: 1; }
 }
+@keyframes pageEnter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes toastIn {
+  from { opacity: 0; transform: translate(-50%, -12px) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-in,
   .animate-slide-in-right,
-  .animate-scale-in {
+  .animate-sheet-up,
+  .animate-scale-in,
+  .animate-page-enter,
+  .animate-toast-in {
     animation: none;
   }
 }
