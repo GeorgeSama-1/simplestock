@@ -90,3 +90,30 @@ docker compose logs -f
    - 打开自建服务器的「**设置与数据**」→ 点击「**上传并恢复数据库 (.db)**」，选择刚才导出的 `.db` 文件并确认。
    - 服务端会自动执行：SQLite 文件头校验 → `PRAGMA integrity_check` → 备份旧库到 `data/backups/` → 替换并清理 `-wal/-shm` → 重开连接并执行字段兼容检查。
    - 整个过程无需停机、无需 SSH 命令行操作，10 秒内完成零损迁移。
+
+## HuLab 自动发布
+
+将改动推送或合并到 `main` 后，[GitHub Actions](https://github.com/GeorgeSama-1/simplestock/actions/workflows/hulab.yml) 会运行干净安装、类型检查、测试和构建。也可以在 Actions 页面选择 `main` 手动重新运行。构建会检查两个 PWA 的安装范围，并用临时数据库验证打包后的 API 可以登录、读取看板及下载 Excel 模板。
+
+通过验证的文件发布到 `hulab-build` 分支，`REVISION` 记录对应的源码提交。该分支公开可读，由工作流维护，禁止放入数据库、密钥、运行环境文件或私人资料。开发请使用 `main` 或普通功能分支。修改 npm 依赖时一并提交更新后的 `package-lock.json`。
+
+ECS 每两分钟只读检查一次 GitHub，只有发布包对应当前 `main` 时才会部署。服务器先保存 SQLite 快照，再用副本试运行新后端。切换版本时 API 会短暂重启。切换后的健康检查如果失败，服务器恢复旧程序和前端，保留现有数据库。数据库结构变更需要兼容上一版程序，涉及破坏性迁移时应提前暂停自动发布并单独安排迁移。
+
+Actions 成功表示构建包已发布。要确认服务器正在使用的版本，可在 ECS 上执行以下命令。
+
+```sh
+cat /srv/hulab.space/stock/current/REVISION
+systemctl list-timers simplestock-deploy.timer
+journalctl -u simplestock-deploy.service -n 20 --no-pager
+```
+
+本地复现构建使用 Node.js 22.23.5 和 npm。
+
+```sh
+npm ci
+npm run lint
+npm test
+bash scripts/build-hulab.sh
+```
+
+构建结果位于 `dist/hulab/`。`domain/` 用于独立域名，`path/` 用于旧版 `/stock/`，两个入口共用 `app.mjs` 对应的服务和数据库。
