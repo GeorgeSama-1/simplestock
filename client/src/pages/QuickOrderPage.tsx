@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
+import { CreateItemModal } from '../components/CreateItemModal';
 import type { Item, Location, OrderType, Partner, StockOrderDetail } from '../types';
 import { formatMoney, formatNumber } from '../utils/format';
 
@@ -80,6 +81,10 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
   const [sideCategory, setSideCategory] = useState('');
   const [frequentItems, setFrequentItems] = useState<Item[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
+
+  // 盘点/开单过程中快捷新建货品弹窗
+  const [createItemOpen, setCreateItemOpen] = useState(false);
+  const [createItemPrefill, setCreateItemPrefill] = useState('');
 
   // 提交状态与结果轻提示
   const [submitting, setSubmitting] = useState(false);
@@ -223,6 +228,23 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
       onClearPreload?.();
     }
   }, [preloadItem, addItemToOrder, onClearPreload]);
+
+  const openCreateItemModal = (prefill = '') => {
+    setCreateItemPrefill(prefill.trim());
+    setDropdownOpen(false);
+    setCreateItemOpen(true);
+  };
+
+  const handleItemCreatedInline = (created: Item) => {
+    // 立即同步分类、常用货品与搜索列表，并把新建货品直接加入当前盘点/开单清单
+    if (created.category && !categories.includes(created.category)) {
+      setCategories((prev) => [...prev, created.category]);
+    }
+    setSearchResults((prev) => [created, ...prev.filter((x) => x.id !== created.id)].slice(0, 12));
+    void loadReferenceData();
+    void loadFrequent();
+    addItemToOrder(created, true);
+  };
 
   const handleSwitchPriceTier = (tier: 'sale' | 'wholesale') => {
     if (tier === priceTier) return;
@@ -591,74 +613,121 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         {/* 左侧主操作区 */}
         <div className="lg:col-span-7 space-y-4 min-w-0">
           <div className="surface-card overflow-visible">
-            {/* 顶部搜索输入（核心入口） */}
+            {/* 顶部搜索输入 + 快捷新建货品/品类 */}
             <div className="p-4 sm:p-5 border-b border-[#F1F2F6] relative">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={searchQuery}
-                  onFocus={() => setDropdownOpen(true)}
-                  onBlur={() => setTimeout(() => setDropdownOpen(false), 180)}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setDropdownOpen(true);
-                  }}
-                  onKeyDown={handleSearchKeyDown}
-                  placeholder="搜货品名或拼音首字母（如 dbhm），回车直接加入..."
-                  className="field-input w-full pl-10 pr-4 py-2.5 text-sm placeholder:text-slate-400"
-                />
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onFocus={() => setDropdownOpen(true)}
+                    onBlur={() => setTimeout(() => setDropdownOpen(false), 180)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setDropdownOpen(true);
+                    }}
+                    onKeyDown={handleSearchKeyDown}
+                    placeholder="搜货品名或拼音首字母（如 dbhm），回车直接加入..."
+                    className="field-input w-full pl-10 pr-4 py-2.5 text-sm placeholder:text-slate-400"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openCreateItemModal(searchQuery)}
+                  className="btn-secondary inline-flex h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium text-[#1F2329] whitespace-nowrap shrink-0 cursor-pointer"
+                  title="当前没有该货品？直接新建货品与品类"
+                >
+                  <Plus className="h-3.5 w-3.5 text-[#D9463B]" />
+                  <span>{mode === 'ADJUST' ? '新增货品' : '新货品'}</span>
+                </button>
               </div>
 
               {dropdownOpen && (
                 <div className="absolute left-4 right-4 sm:left-5 sm:right-5 top-[calc(100%-8px)] z-30 max-h-72 overflow-y-auto rounded-2xl bg-white shadow-[0_16px_40px_-8px_rgba(15,23,42,0.16),0_0_0_1px_rgba(15,23,42,0.06)] divide-y divide-[#F1F2F6]">
                   {searchResults.length === 0 ? (
-                    <div className="px-4 py-6 text-center text-xs text-slate-400">
-                      没找到这个货品，请先去「货品库存」里新建
+                    <div className="px-4 py-5 text-center space-y-2.5">
+                      <div className="text-xs text-slate-400">
+                        {searchQuery.trim()
+                          ? `库里还没有「${searchQuery.trim()}」`
+                          : '货品库目前为空，可以直接边盘点边添加货品与品类'}
+                      </div>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          openCreateItemModal(searchQuery);
+                        }}
+                        className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>
+                          {searchQuery.trim()
+                            ? `新建货品「${searchQuery.trim()}」并加入`
+                            : '新建第一个货品与品类'}
+                        </span>
+                      </button>
                     </div>
                   ) : (
-                    searchResults.map((it, idx) => {
-                      const active = idx === highlightIdx;
-                      return (
-                        <button
-                          key={it.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            addItemToOrder(it, true);
-                          }}
-                          onMouseEnter={() => setHighlightIdx(idx)}
-                          className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-xs transition-colors cursor-pointer ${
-                            active ? 'bg-[#FFF2F0] text-[#C8382E]' : 'hover:bg-[#FAFBFD]'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="font-medium text-[#1F2329] truncate">
-                              {it.name}
-                              {it.spec && (
-                                <span className="ml-1.5 text-slate-400 font-normal">
-                                  {it.spec}
-                                </span>
-                              )}
+                    <>
+                      {searchResults.map((it, idx) => {
+                        const active = idx === highlightIdx;
+                        return (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              addItemToOrder(it, true);
+                            }}
+                            onMouseEnter={() => setHighlightIdx(idx)}
+                            className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-xs transition-colors cursor-pointer ${
+                              active ? 'bg-[#FFF2F0] text-[#C8382E]' : 'hover:bg-[#FAFBFD]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-[#1F2329] truncate">
+                                {it.name}
+                                {it.spec && (
+                                  <span className="ml-1.5 text-slate-400 font-normal">
+                                    {it.spec}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-slate-400">
+                                {it.location_name || '未分库区'} · {it.category}
+                              </div>
                             </div>
-                            <div className="mt-0.5 text-[11px] text-slate-400">
-                              {it.location_name || '未分库区'} · {it.category}
+                            <div className="text-right font-mono tabular-nums shrink-0">
+                              <div className="font-semibold text-[#1F2329]">
+                                余 {formatNumber(it.current_qty)} {it.unit}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {mode === 'IN'
+                                  ? `进价 ${formatMoney(it.cost_price)}`
+                                  : `售价 ${formatMoney(getDefaultPrice(it, 'OUT', priceTier))}`}
+                              </div>
                             </div>
-                          </div>
-                          <div className="text-right font-mono tabular-nums shrink-0">
-                            <div className="font-semibold text-[#1F2329]">
-                              余 {formatNumber(it.current_qty)} {it.unit}
-                            </div>
-                            <div className="text-[11px] text-slate-400">
-                              {mode === 'IN'
-                                ? `进价 ${formatMoney(it.cost_price)}`
-                                : `售价 ${formatMoney(getDefaultPrice(it, 'OUT', priceTier))}`}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          openCreateItemModal(searchQuery);
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-[#D9463B] bg-[#FAFBFD] hover:bg-[#FFF2F0] transition-colors cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>
+                          {searchQuery.trim()
+                            ? `没找到想要的？新建「${searchQuery.trim()}」`
+                            : '添加新货品与品类'}
+                        </span>
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -673,12 +742,26 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                     : mode === 'IN'
                     ? '先选本次进货的货品'
                     : mode === 'ADJUST'
-                    ? '先选要盘点的货品'
+                    ? frequentItems.length === 0
+                      ? '初次盘点？直接边盘点边添加货品与品类'
+                      : '先选要盘点的货品，或随时新增货品'
                     : '先选要移库的货品'}
                 </p>
                 <p className="mt-1.5 text-xs text-slate-400">
-                  在上面搜名字或拼音，或者直接点旁边「常用货品」里的卡片
+                  {frequentItems.length === 0
+                    ? '点击下方按钮添加第一种货品，保存后会自动加入盘点清单填数量'
+                    : '在上面搜名字或拼音，或者直接点旁边「常用货品」里的卡片'}
                 </p>
+                {(mode === 'ADJUST' || frequentItems.length === 0) && (
+                  <button
+                    type="button"
+                    onClick={() => openCreateItemModal(searchQuery)}
+                    className="btn-primary mt-4 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>添加新货品 / 品类</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="divide-y divide-[#F1F2F6]">
@@ -1190,8 +1273,18 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
 
           <div className="max-h-[460px] lg:max-h-[560px] overflow-y-auto p-3.5 grid grid-cols-2 gap-2.5 bg-[#FAFBFD]/60">
             {frequentItems.length === 0 ? (
-              <div className="col-span-full py-12 text-center text-xs text-slate-400">
-                暂无货品，请先去「货品库存」新建
+              <div className="col-span-full py-12 text-center space-y-3">
+                <div className="text-xs text-slate-400">
+                  {sideCategory ? `「${sideCategory}」分类下还没有货品` : '还没有录入任何货品'}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openCreateItemModal('')}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-[#1F2329] cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5 text-[#D9463B]" />
+                  <span>直接新建货品 / 品类</span>
+                </button>
               </div>
             ) : (
               frequentItems.map((it) => {
@@ -1240,6 +1333,18 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
           </div>
         </aside>
       </div>
+
+      {/* 盘点 / 开单过程中快捷新建货品与品类弹窗 */}
+      <CreateItemModal
+        open={createItemOpen}
+        locations={locations}
+        categories={categories}
+        initialName={createItemPrefill}
+        defaultCategory={sideCategory}
+        contextMode={mode}
+        onClose={() => setCreateItemOpen(false)}
+        onCreated={handleItemCreatedInline}
+      />
     </div>
   );
 };
