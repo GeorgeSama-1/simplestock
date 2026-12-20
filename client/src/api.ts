@@ -57,9 +57,10 @@ function buildAuthHeaders(extra?: HeadersInit, skipJsonContentType = false): Rec
 }
 
 const SKIP_401_LOGOUT_PATHS = ['/api/auth/login', '/api/auth/setup', '/api/auth/change-password'];
+const apiPrefix = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiPrefix + url, {
     ...init,
     headers: buildAuthHeaders(init?.headers, init?.body instanceof FormData),
   });
@@ -96,7 +97,7 @@ function extractDownloadFilename(disposition: string | null, fallback: string): 
 }
 
 async function downloadFile(url: string, fallbackFilename: string): Promise<void> {
-  const res = await fetch(url, {
+  const res = await fetch(apiPrefix + url, {
     headers: buildAuthHeaders(undefined, true),
   });
 

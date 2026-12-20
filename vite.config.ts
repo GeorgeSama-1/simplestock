@@ -7,8 +7,12 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const clientRoot = path.resolve(__dirname, 'client');
+// Keep local installs at / and let a reverse proxy mount the app under a subdirectory.
+const base = process.env.STOCK_BASE || '/';
+if (!/^\/(?:[\w-]+\/)*$/.test(base)) throw new Error('STOCK_BASE must be a path like /stock/');
 
 export default defineConfig({
+  base,
   root: clientRoot,
   publicDir: path.resolve(clientRoot, 'public'),
   plugins: [
@@ -18,30 +22,31 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
-        id: '/',
-        name: '极简进销存 (Simple Inventory)',
+        id: base,
+        name: '极简进销存 · SimpleStock',
+        lang: 'zh-CN',
         short_name: '极简进销存',
         description: '极简 PC 端轻进销存系统，支持免扫码拼音录单、移动加权成本与防窥模式。',
         theme_color: '#D9463B',
         background_color: '#F7F8FA',
         display: 'standalone',
-        start_url: '/',
-        scope: '/',
+        start_url: base,
+        scope: base,
         icons: [
           {
-            src: '/pwa-192x192.png',
+            src: base + 'pwa-192x192.png',
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any',
           },
           {
-            src: '/pwa-512x512.png',
+            src: base + 'pwa-512x512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any',
           },
           {
-            src: '/pwa-maskable-512x512.png',
+            src: base + 'pwa-maskable-512x512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable',
@@ -50,11 +55,11 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-        navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallback: base + 'index.html',
+        navigateFallbackDenylist: [new RegExp('^' + base + 'api(?:[/?]|$)')],
         runtimeCaching: [
           {
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+            urlPattern: new RegExp('^https?://[^/]+' + base + 'api/'),
             handler: 'NetworkOnly',
           },
         ],

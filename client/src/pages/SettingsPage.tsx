@@ -17,6 +17,7 @@ import {
 import React, { useCallback, useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { api, type AuthMode } from '../api';
+import { InstallApp } from '../components/InstallApp';
 import type { AppSettings, Location } from '../types';
 
 interface SettingsPageProps {
@@ -294,9 +295,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   return (
     <div className="space-y-5 sm:space-y-6 max-w-5xl">
       <div>
-        <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#111318]">
-          设置与数据迁移
-        </h1>
+        <div className="flex flex-wrap items-start justify-between gap-x-2">
+          <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#111318]">
+            设置与数据迁移
+          </h1>
+          <InstallApp />
+        </div>
         <p className="text-xs text-slate-500 mt-0.5">
           管理出库单抬头、存放库区、Excel 批量建档以及本地与服务器之间的 .db 零损迁移
         </p>

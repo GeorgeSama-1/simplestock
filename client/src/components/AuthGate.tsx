@@ -1,6 +1,7 @@
-import { Box, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import React, { useState } from 'react';
 import { api, type AuthMode } from '../api';
+import { InstallApp } from './InstallApp';
 
 interface AuthGateProps {
   mode: AuthMode;
@@ -49,20 +50,18 @@ export const AuthGate: React.FC<AuthGateProps> = ({ mode, onAuthenticated }) => 
   };
 
   return (
-    <div className="min-h-dvh w-full bg-[#F7F8FA] flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-[388px] animate-scale-in">
+    <div className="min-h-dvh w-full bg-[#F7F8FA] flex flex-col items-center p-4 sm:p-6">
+      <div className="w-full max-w-[388px] my-auto py-5 animate-scale-in">
         <div className="surface-card overflow-hidden">
           <div className="px-7 pt-8 pb-5 text-center bg-white">
-            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-b from-[#EA584C] to-[#D9463B] text-white shadow-[0_6px_16px_-4px_rgba(217,70,59,0.45)]">
-              <Box className="h-5 w-5" strokeWidth={2.1} />
-            </div>
+            <img className="mx-auto mb-4 h-12 w-12 drop-shadow-[0_5px_6px_rgba(217,70,59,0.22)]" src={import.meta.env.BASE_URL + 'icon.svg'} alt="" />
             <h1 className="text-lg font-semibold tracking-[-0.02em] text-[#1F2329]">
               {isSetup ? '首次启用 · 设置访问密码' : '极简进销存'}
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
               {isSetup
                 ? '为工作台设置全站访问密码，保护商品进价、库存与流水数据安全。'
-                : '输入访问密码，进入今日清净工作台'}
+                : 'SimpleStock'}
             </p>
           </div>
 
@@ -85,12 +84,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ mode, onAuthenticated }) => 
                 <input
                   id="auth-password-input"
                   type={showPassword ? 'text' : 'password'}
-                  autoFocus
+                  autoFocus={window.matchMedia('(pointer: fine)').matches}
                   autoComplete={isSetup ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={isSetup ? '请输入至少 4 位密码' : '输入访问密码'}
-                  className="field-input w-full pl-9 pr-10 py-2.5 text-sm"
+                  className="field-input w-full pl-9 pr-10 py-2.5 text-base sm:text-sm"
                 />
                 <button
                   type="button"
@@ -153,12 +152,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({ mode, onAuthenticated }) => 
               ) : mode === 'env' ? (
                 <>当前由服务器环境变量统一控制访问密码</>
               ) : (
-                <>解锁后进入工作台，可在「设置与数据」中随时修改密码</>
+                <>进入工作台后，可在「设置备份」中修改访问密码</>
               )}
             </div>
           </form>
         </div>
+        <div className="mt-3"><InstallApp /></div>
       </div>
+      {import.meta.env.VITE_HULAB === 'true' && (
+        <footer aria-label="网站备案" className="flex flex-wrap justify-center items-center gap-x-3 gap-y-1 text-[11px] text-[#697487]">
+          <a className="hover:underline" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2026089411号-1</a>
+          <a className="inline-flex items-center gap-1 hover:underline" href="https://beian.mps.gov.cn/#/query/webSearch?code=11010802051809" target="_blank" rel="noopener noreferrer">
+            <img src={import.meta.env.BASE_URL + 'beian.png'} width="13" height="14" alt="" />京公网安备11010802051809号
+          </a>
+        </footer>
+      )}
     </div>
   );
 };
