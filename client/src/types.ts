@@ -45,6 +45,7 @@ export interface Item {
   unit: string;
   sub_unit: string;
   unit_ratio: number;
+  price_by_sub_unit: number;
   cost_price: number;
   sale_price: number;
   wholesale_price: number;
@@ -87,6 +88,8 @@ export interface StockMovement {
   qty_change: number;
   balance_after: number;
   unit_price: number;
+  price_unit?: string;
+  price_ratio?: number;
   cost_snapshot: number;
   line_amount: number;
   location_id: number | null;

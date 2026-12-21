@@ -1,4 +1,4 @@
-import type { Item, OrderType, PaymentStatus } from '../types';
+import type { Item, OrderType, PaymentStatus, StockMovement } from '../types';
 
 export function formatMoney(val: number, masked = false): string {
   if (masked) return '••••';
@@ -27,6 +27,33 @@ export function formatSubUnit(item: Pick<Item, 'current_qty' | 'sub_unit' | 'uni
   if (!item.sub_unit || !item.unit_ratio || item.unit_ratio <= 0) return '';
   const subQty = Number((item.current_qty * item.unit_ratio).toFixed(2));
   return `${formatNumber(subQty)} ${item.sub_unit}`;
+}
+
+export function isPricedBySubUnit(
+  item: Pick<Item, 'sub_unit' | 'unit_ratio' | 'price_by_sub_unit'>
+): boolean {
+  return item.price_by_sub_unit === 1 && Boolean(item.sub_unit?.trim()) && item.unit_ratio > 0;
+}
+
+export function getPricingUnit(
+  item: Pick<Item, 'unit' | 'sub_unit' | 'unit_ratio' | 'price_by_sub_unit'>
+): string {
+  return isPricedBySubUnit(item) ? item.sub_unit.trim() : item.unit;
+}
+
+export function getPricingRatio(
+  item: Pick<Item, 'sub_unit' | 'unit_ratio' | 'price_by_sub_unit'>
+): number {
+  return isPricedBySubUnit(item) ? item.unit_ratio : 1;
+}
+
+export function getMovementPricing(
+  m: Pick<StockMovement, 'unit' | 'price_unit' | 'price_ratio'>
+): { priceUnit: string; priceRatio: number; isBySubUnit: boolean } {
+  const priceUnit = m.price_unit?.trim() || m.unit || '';
+  const priceRatio = m.price_ratio && m.price_ratio > 0 ? m.price_ratio : 1;
+  const isBySubUnit = Boolean(m.price_unit?.trim() && m.unit && m.price_unit.trim() !== m.unit && priceRatio > 0);
+  return { priceUnit, priceRatio, isBySubUnit };
 }
 
 export function getStockStatus(item: Pick<Item, 'current_qty' | 'min_stock'>): {

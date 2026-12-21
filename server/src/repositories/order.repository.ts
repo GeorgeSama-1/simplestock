@@ -185,7 +185,11 @@ export class OrderRepository {
         SELECT
           COUNT(*) AS active_item_count,
           COALESCE(SUM(current_qty), 0) AS total_qty,
-          COALESCE(ROUND(SUM(CASE WHEN current_qty > 0 THEN current_qty * cost_price ELSE 0 END), 2), 0) AS total_stock_value,
+          COALESCE(ROUND(SUM(
+            CASE WHEN current_qty > 0
+            THEN current_qty * cost_price * (CASE WHEN price_by_sub_unit = 1 AND sub_unit != '' AND unit_ratio > 0 THEN unit_ratio ELSE 1 END)
+            ELSE 0 END
+          ), 2), 0) AS total_stock_value,
           SUM(CASE WHEN current_qty <= 0 THEN 1 ELSE 0 END) AS out_of_stock_count,
           SUM(CASE WHEN current_qty > 0 AND min_stock > 0 AND current_qty <= min_stock THEN 1 ELSE 0 END) AS low_stock_count
         FROM items
@@ -224,7 +228,7 @@ export class OrderRepository {
       .prepare(
         `
         SELECT
-          COALESCE(ROUND(SUM(m.cost_snapshot * ABS(m.qty_change)), 2), 0) AS today_cost,
+          COALESCE(ROUND(SUM(m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)), 2), 0) AS today_cost,
           COALESCE(ROUND(SUM(ABS(m.qty_change)), 4), 0) AS today_out_qty
         FROM stock_movements m
         JOIN stock_orders o ON o.id = m.order_id
@@ -255,7 +259,7 @@ export class OrderRepository {
       .prepare(
         `
         SELECT
-          COALESCE(ROUND(SUM((unit_price - cost_snapshot) * ABS(qty_change)), 2), 0) AS monthly_profit
+          COALESCE(ROUND(SUM((unit_price - cost_snapshot) * ABS(qty_change) * COALESCE(NULLIF(price_ratio, 0), 1)), 2), 0) AS monthly_profit
         FROM stock_movements
         WHERE move_type = 'OUT'
           AND strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now', 'localtime')

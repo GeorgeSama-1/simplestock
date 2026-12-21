@@ -3,7 +3,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { OrderTypeBadge } from '../components/StatusBadge';
 import type { Location, OrderType, StockMovement } from '../types';
-import { formatDateTime, formatMoney, formatNumber } from '../utils/format';
+import {
+  formatDateTime,
+  formatMoney,
+  formatNumber,
+  getMovementPricing,
+} from '../utils/format';
 
 interface LedgerPageProps {
   privacyMode: boolean;
@@ -158,6 +163,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
             <div className="md:hidden divide-y divide-[#EEF0F4]">
               {movements.map((m) => {
                 const maskPrice = privacyMode && m.move_type === 'IN';
+                const mp = getMovementPricing(m);
                 return (
                   <div key={m.id} className="p-3.5 space-y-2 transition-colors active:bg-[#F8F9FB]">
                     <div className="flex items-start justify-between gap-2">
@@ -190,6 +196,9 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
                           {m.unit}
                         </div>
                         <div className="text-[11px] text-slate-400">
+                          {mp.isBySubUnit
+                            ? `共 ${formatNumber(Math.abs(m.qty_change) * mp.priceRatio)}${mp.priceUnit} · `
+                            : ''}
                           结余 {formatNumber(m.balance_after)} {m.unit}
                         </div>
                       </div>
@@ -201,6 +210,11 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
                         {m.note ? ` · ${m.note}` : ''}
                       </span>
                       <span className="font-mono tabular-nums font-medium text-[#111318] shrink-0">
+                        {!maskPrice && mp.isBySubUnit && (
+                          <span className="mr-1.5 text-slate-400 font-normal">
+                            {formatMoney(m.unit_price)}/{mp.priceUnit}
+                          </span>
+                        )}
                         {formatMoney(m.line_amount, maskPrice)}
                       </span>
                     </div>
@@ -234,6 +248,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
                 <tbody className="divide-y divide-[#EEF0F4]">
                   {movements.map((m) => {
                     const maskPrice = privacyMode && m.move_type === 'IN';
+                    const mp = getMovementPricing(m);
                     return (
                       <tr key={m.id} className="transition-colors hover:bg-[#F8F9FB]">
                         <td className="px-4 py-2.5 font-mono tabular-nums text-slate-500 whitespace-nowrap">
@@ -261,16 +276,25 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
                               : 'text-slate-500'
                           }`}
                         >
-                          {m.qty_change > 0
-                            ? `+${formatNumber(m.qty_change)}`
-                            : formatNumber(m.qty_change)}{' '}
-                          {m.unit}
+                          <div>
+                            {m.qty_change > 0
+                              ? `+${formatNumber(m.qty_change)}`
+                              : formatNumber(m.qty_change)}{' '}
+                            {m.unit}
+                          </div>
+                          {mp.isBySubUnit && (
+                            <div className="text-[10px] font-normal text-slate-400">
+                              共 {formatNumber(Math.abs(m.qty_change) * mp.priceRatio)}{' '}
+                              {mp.priceUnit}
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                           {formatNumber(m.balance_after)} {m.unit}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
                           {formatMoney(m.unit_price, maskPrice)}
+                          {!maskPrice && mp.isBySubUnit ? `/${mp.priceUnit}` : ''}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums font-medium text-[#111318] whitespace-nowrap">
                           {formatMoney(m.line_amount, maskPrice)}

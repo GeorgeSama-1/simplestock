@@ -36,6 +36,7 @@ interface ParsedImportRow {
   unit?: string;
   sub_unit?: string;
   unit_ratio?: number;
+  price_by_sub_unit?: number;
   cost_price?: number;
   sale_price?: number;
   wholesale_price?: number;
@@ -223,6 +224,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         unit: String(pick(r, ['主单位(必填)', '主单位', '单位', 'unit']) || '箱').trim(),
         sub_unit: String(pick(r, ['辅助单位', 'sub_unit'])).trim(),
         unit_ratio: Number(pick(r, ['换算比例', 'unit_ratio'])) || 1,
+        price_by_sub_unit: (() => {
+          const v = String(pick(r, ['按辅助单位计价(是/否)', '按辅助单位计价', '按斤计价', 'price_by_sub_unit'])).trim().toLowerCase();
+          return v === '是' || v === '1' || v === 'true' ? 1 : 0;
+        })(),
         cost_price: Number(pick(r, ['参考进价', '移动加权成本', '进价', 'cost_price'])) || 0,
         sale_price: Number(pick(r, ['默认售价', '售价', 'sale_price'])) || 0,
         wholesale_price: Number(pick(r, ['批发价', 'wholesale_price'])) || 0,

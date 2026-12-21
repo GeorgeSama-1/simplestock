@@ -11,6 +11,7 @@ export interface ImportItemRow {
   unit?: string;
   sub_unit?: string;
   unit_ratio?: number;
+  price_by_sub_unit?: number | boolean | string;
   cost_price?: number;
   sale_price?: number;
   wholesale_price?: number;
@@ -50,13 +51,14 @@ export class ExcelService {
         '主单位(必填)': '袋',
         辅助单位: '斤',
         换算比例: 50,
+        '按辅助单位计价(是/否)': '否',
         参考进价: 120,
         默认售价: 145,
         批发价: 138,
         期初库存: 20,
         低库存预警: 5,
         存放库区: '默认库区',
-        备注: '示例数据，导入前可删除或替换',
+        备注: '示例数据：如需按斤计价，可将「按辅助单位计价」填“是”，价格按元/斤填写',
       },
     ];
     const ws = XLSX.utils.json_to_sheet(sampleRows);
@@ -83,6 +85,9 @@ export class ExcelService {
 
   buildItemsExportBuffer(items: Item[], hideCost = false): Buffer {
     const rows = items.map((item) => {
+      const bySub = item.price_by_sub_unit === 1 && Boolean(item.sub_unit) && item.unit_ratio > 0;
+      const pricingUnit = bySub ? item.sub_unit : item.unit;
+      const pricingRatio = bySub ? item.unit_ratio : 1;
       const base: Record<string, unknown> = {
         商品编码: item.sku_code,
         品名: item.name,
@@ -95,13 +100,14 @@ export class ExcelService {
           item.sub_unit && item.unit_ratio > 0
             ? `${Number((item.current_qty * item.unit_ratio).toFixed(2))} ${item.sub_unit}`
             : '',
+        计价单位: pricingUnit,
         默认售价: item.sale_price,
         批发价: item.wholesale_price,
         低库存预警: item.min_stock,
       };
       if (!hideCost) {
         base['移动加权成本'] = item.cost_price;
-        base['库存货值'] = Number((item.current_qty * item.cost_price).toFixed(2));
+        base['库存货值'] = Number((item.current_qty * pricingRatio * item.cost_price).toFixed(2));
       }
       base['备注'] = item.note;
       base['更新时间'] = item.updated_at;
@@ -116,6 +122,7 @@ export class ExcelService {
 
   buildMovementsExportBuffer(movements: StockMovement[], hideCost = false): Buffer {
     const rows = movements.map((m) => {
+      const priceUnit = m.price_unit || m.unit || '';
       const row: Record<string, unknown> = {
         时间: m.created_at,
         单号: m.order_no || '',
@@ -126,6 +133,7 @@ export class ExcelService {
         变动数量: m.qty_change,
         单位: m.unit || '',
         变动后结余: m.balance_after,
+        计价单位: priceUnit,
         成交单价: hideCost && m.move_type === 'IN' ? '••••' : m.unit_price,
         行金额: hideCost && m.move_type === 'IN' ? '••••' : m.line_amount,
         库区: m.location_name || '',
@@ -172,6 +180,16 @@ export class ExcelService {
           locationId = loc.id;
         }
 
+        const rawBySub = raw.price_by_sub_unit;
+        const priceBySubUnit =
+          rawBySub === 1 ||
+          rawBySub === true ||
+          rawBySub === '1' ||
+          rawBySub === '是' ||
+          String(rawBySub).toLowerCase() === 'true'
+            ? 1
+            : 0;
+
         this.stockService.createItem({
           sku_code: raw.sku_code,
           name,
@@ -180,6 +198,7 @@ export class ExcelService {
           unit: raw.unit || '箱',
           sub_unit: raw.sub_unit,
           unit_ratio: Number(raw.unit_ratio) > 0 ? Number(raw.unit_ratio) : 1,
+          price_by_sub_unit: priceBySubUnit,
           cost_price: Number(raw.cost_price) >= 0 ? Number(raw.cost_price) : 0,
           sale_price: Number(raw.sale_price) >= 0 ? Number(raw.sale_price) : 0,
           wholesale_price: Number(raw.wholesale_price) >= 0 ? Number(raw.wholesale_price) : 0,

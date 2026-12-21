@@ -21,7 +21,13 @@ import { api } from '../api';
 import { appToast } from '../components/AppToast';
 import { CreateItemModal } from '../components/CreateItemModal';
 import type { Item, Location, OrderType, Partner, StockOrderDetail } from '../types';
-import { formatMoney, formatNumber } from '../utils/format';
+import {
+  formatMoney,
+  formatNumber,
+  getPricingRatio,
+  getPricingUnit,
+  isPricedBySubUnit,
+} from '../utils/format';
 
 interface QuickOrderPageProps {
   initialMode?: OrderType;
@@ -318,13 +324,14 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     return map;
   }, [lines, mode]);
 
-  // 金额计算
+  // 金额计算（按辅助单位计价时自动乘以固定换算比例）
   const linesTotal = useMemo(() => {
     if (mode !== 'IN' && mode !== 'OUT') return 0;
     const sum = lines.reduce((acc, l) => {
       const q = Number(l.qty) || 0;
       const p = Number(l.unitPrice) || 0;
-      return acc + q * p;
+      const ratio = getPricingRatio(l.item);
+      return acc + q * ratio * p;
     }, 0);
     return Math.round(sum * 100) / 100;
   }, [lines, mode]);
@@ -576,7 +583,10 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
       {lines.map((line) => {
         const qtyNum = Number(line.qty) || 0;
         const priceNum = Number(line.unitPrice) || 0;
-        const subTotal = Math.round(qtyNum * priceNum * 100) / 100;
+        const ratio = getPricingRatio(line.item);
+        const pUnit = getPricingUnit(line.item);
+        const bySub = isPricedBySubUnit(line.item);
+        const subTotal = Math.round(qtyNum * ratio * priceNum * 100) / 100;
         const adjustDiff = (Number(line.actualQty) || 0) - line.item.current_qty;
         const overStock = mode === 'OUT' && qtyNum > line.item.current_qty;
 
@@ -588,6 +598,12 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                 <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
                   {line.item.spec ? `${line.item.spec} · ` : ''}
                   现有 {formatNumber(line.item.current_qty)} {line.item.unit}
+                  {bySub && (
+                    <span className="ml-1.5 text-slate-500">
+                      · 1{line.item.unit}={formatNumber(ratio)}
+                      {pUnit}
+                    </span>
+                  )}
                   {overStock && (
                     <span className="ml-2 text-rose-600 font-sans font-medium">库存不足</span>
                   )}
@@ -608,44 +624,54 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
             {/* 卖货 / 进货行：一键加减数量 + 可改单价 + 小计 */}
             {(mode === 'IN' || mode === 'OUT') && (
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="inline-flex items-center rounded-xl bg-[#F6F7FA] p-1">
-                  <button
-                    type="button"
-                    onClick={() => stepQty(line.uid, -1)}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-white hover:text-[#1F2329] transition-colors cursor-pointer"
-                    aria-label="减少数量"
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  <input
-                    ref={(el) => {
-                      qtyRefs.current[line.uid] = el;
-                    }}
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={line.qty}
-                    onChange={(e) => updateLine(line.uid, { qty: e.target.value })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        const priceEl = priceRefs.current[line.uid];
-                        priceEl?.focus();
-                        priceEl?.select();
-                      }
-                    }}
-                    className={`w-14 bg-transparent text-center font-mono tabular-nums text-sm font-semibold focus:outline-none ${
-                      overStock ? 'text-rose-600' : 'text-[#1F2329]'
-                    }`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => stepQty(line.uid, 1)}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-white hover:text-[#1F2329] transition-colors cursor-pointer"
-                    aria-label="增加数量"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex items-center rounded-xl bg-[#F6F7FA] p-1">
+                    <button
+                      type="button"
+                      onClick={() => stepQty(line.uid, -1)}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-white hover:text-[#1F2329] transition-colors cursor-pointer"
+                      aria-label="减少数量"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <input
+                      ref={(el) => {
+                        qtyRefs.current[line.uid] = el;
+                      }}
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={line.qty}
+                      onChange={(e) => updateLine(line.uid, { qty: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const priceEl = priceRefs.current[line.uid];
+                          priceEl?.focus();
+                          priceEl?.select();
+                        }
+                      }}
+                      className={`w-14 bg-transparent text-center font-mono tabular-nums text-sm font-semibold focus:outline-none ${
+                        overStock ? 'text-rose-600' : 'text-[#1F2329]'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => stepQty(line.uid, 1)}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-white hover:text-[#1F2329] transition-colors cursor-pointer"
+                      aria-label="增加数量"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    <span>{line.item.unit}</span>
+                    {bySub && qtyNum > 0 && (
+                      <div className="font-mono tabular-nums text-[11px] font-medium text-[#C8382E]">
+                        共 {formatNumber(qtyNum * ratio)} {pUnit}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-3 ml-auto">
@@ -668,6 +694,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                       }}
                       className="field-input w-22 px-2.5 py-1.5 text-right font-mono tabular-nums text-xs font-medium text-[#1F2329]"
                     />
+                    <span className="text-[11px] text-slate-400">/{pUnit}</span>
                   </div>
 
                   <div className="min-w-[72px] text-right font-mono tabular-nums text-sm font-semibold text-[#1F2329]">
@@ -704,7 +731,9 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">单位成本（可选）</label>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    单位成本 (元/{pUnit}，可选)
+                  </label>
                   <input
                     type="number"
                     step="0.01"
@@ -1196,6 +1225,12 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                               </div>
                               <div className="mt-0.5 text-[11px] text-slate-400">
                                 {it.location_name || '未分库区'} · {it.category}
+                                {isPricedBySubUnit(it) && (
+                                  <span className="ml-1 font-mono text-slate-500">
+                                    · 1{it.unit}={formatNumber(it.unit_ratio)}
+                                    {it.sub_unit}
+                                  </span>
+                                )}
                               </div>
                             </div>
                             <div className="text-right font-mono tabular-nums shrink-0">
@@ -1204,8 +1239,8 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                               </div>
                               <div className="text-[11px] text-slate-400">
                                 {mode === 'IN'
-                                  ? `进价 ${formatMoney(it.cost_price)}`
-                                  : `售价 ${formatMoney(getDefaultPrice(it, 'OUT', priceTier))}`}
+                                  ? `进价 ${formatMoney(it.cost_price)}/${getPricingUnit(it)}`
+                                  : `售价 ${formatMoney(getDefaultPrice(it, 'OUT', priceTier))}/${getPricingUnit(it)}`}
                               </div>
                             </div>
                           </button>
@@ -1352,13 +1387,23 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                         <Plus className="h-3.5 w-3.5 text-slate-300 group-hover:text-[#D9463B] transition-colors shrink-0 mt-0.5" />
                       )}
                     </div>
-                    <div className="mt-3 flex items-center justify-between font-mono tabular-nums text-[11px]">
-                      <span className={it.current_qty <= 0 ? 'text-rose-500' : 'text-slate-400'}>
+                    <div className="mt-3 flex items-center justify-between gap-1 font-mono tabular-nums text-[11px]">
+                      <span
+                        className={`truncate ${
+                          it.current_qty <= 0 ? 'text-rose-500' : 'text-slate-400'
+                        }`}
+                      >
                         余 {formatNumber(it.current_qty)}
+                        {it.unit}
                       </span>
-                      <span className="font-semibold text-[#1F2329]">
+                      <span className="font-semibold text-[#1F2329] shrink-0">
                         {formatMoney(
                           mode === 'IN' ? it.cost_price : getDefaultPrice(it, 'OUT', priceTier)
+                        )}
+                        {isPricedBySubUnit(it) && (
+                          <span className="text-[10px] font-normal text-slate-400">
+                            /{getPricingUnit(it)}
+                          </span>
                         )}
                       </span>
                     </div>

@@ -115,6 +115,7 @@ export class DatabaseManager {
         unit TEXT NOT NULL DEFAULT '箱',
         sub_unit TEXT DEFAULT '',
         unit_ratio REAL DEFAULT 1,
+        price_by_sub_unit INTEGER NOT NULL DEFAULT 0,
         cost_price REAL NOT NULL DEFAULT 0,
         sale_price REAL NOT NULL DEFAULT 0,
         wholesale_price REAL NOT NULL DEFAULT 0,
@@ -150,6 +151,8 @@ export class DatabaseManager {
         qty_change REAL NOT NULL,
         balance_after REAL NOT NULL,
         unit_price REAL NOT NULL DEFAULT 0,
+        price_unit TEXT DEFAULT '',
+        price_ratio REAL NOT NULL DEFAULT 1,
         cost_snapshot REAL NOT NULL DEFAULT 0,
         line_amount REAL NOT NULL DEFAULT 0,
         location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
@@ -194,6 +197,9 @@ export class DatabaseManager {
     this.ensureColumn('items', 'wholesale_price', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('items', 'sub_unit', "TEXT DEFAULT ''");
     this.ensureColumn('items', 'unit_ratio', 'REAL DEFAULT 1');
+    this.ensureColumn('items', 'price_by_sub_unit', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('stock_movements', 'price_unit', "TEXT DEFAULT ''");
+    this.ensureColumn('stock_movements', 'price_ratio', 'REAL NOT NULL DEFAULT 1');
     this.ensureColumn('items', 'pinyin_full', "TEXT DEFAULT ''");
     this.ensureColumn('items', 'pinyin_initials', "TEXT DEFAULT ''");
     this.ensureColumn('items', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');

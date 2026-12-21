@@ -2,7 +2,12 @@ import { toPng } from 'html-to-image';
 import { ImageDown, Printer, X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import type { AppSettings, StockOrderDetail } from '../types';
-import { formatDateTime, formatMoney, formatNumber } from '../utils/format';
+import {
+  formatDateTime,
+  formatMoney,
+  formatNumber,
+  getMovementPricing,
+} from '../utils/format';
 
 interface OrderPrintModalProps {
   order: StockOrderDetail | null;
@@ -226,42 +231,62 @@ export const OrderPrintModal: React.FC<OrderPrintModalProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-200">
-                  {order.movements.map((m, idx) => (
-                    <tr key={m.id}>
-                      <td className="py-2 px-2 font-mono text-zinc-400">{idx + 1}</td>
-                      <td className="py-2 px-2 font-medium text-[#09090B]">{m.item_name}</td>
-                      <td className="py-2 px-2 text-zinc-600">{m.spec || '-'}</td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums">
-                        {formatNumber(Math.abs(m.qty_change))} {m.unit}
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums">
-                        {formatMoney(m.unit_price)}
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums font-medium">
-                        {formatMoney(m.line_amount)}
-                      </td>
-                    </tr>
-                  ))}
+                  {order.movements.map((m, idx) => {
+                    const mp = getMovementPricing(m);
+                    return (
+                      <tr key={m.id}>
+                        <td className="py-2 px-2 font-mono text-zinc-400">{idx + 1}</td>
+                        <td className="py-2 px-2 font-medium text-[#09090B]">{m.item_name}</td>
+                        <td className="py-2 px-2 text-zinc-600">{m.spec || '-'}</td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums">
+                          <div>
+                            {formatNumber(Math.abs(m.qty_change))} {m.unit}
+                          </div>
+                          {mp.isBySubUnit && (
+                            <div className="text-[10px] text-zinc-500">
+                              共 {formatNumber(Math.abs(m.qty_change) * mp.priceRatio)}{' '}
+                              {mp.priceUnit}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums">
+                          {formatMoney(m.unit_price)}
+                          {mp.isBySubUnit ? `/${mp.priceUnit}` : ''}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums font-medium">
+                          {formatMoney(m.line_amount)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             ) : (
               <div className="mt-3 border-y border-dashed border-zinc-400 py-2 space-y-2">
-                {order.movements.map((m, idx) => (
-                  <div key={m.id} className="space-y-0.5">
-                    <div className="font-medium text-[#09090B]">
-                      {idx + 1}. {m.item_name}
-                      {m.spec ? ` (${m.spec})` : ''}
+                {order.movements.map((m, idx) => {
+                  const mp = getMovementPricing(m);
+                  return (
+                    <div key={m.id} className="space-y-0.5">
+                      <div className="font-medium text-[#09090B]">
+                        {idx + 1}. {m.item_name}
+                        {m.spec ? ` (${m.spec})` : ''}
+                      </div>
+                      <div className="flex justify-between font-mono tabular-nums text-[11px] text-zinc-600">
+                        <span>
+                          {formatNumber(Math.abs(m.qty_change))} {m.unit}
+                          {mp.isBySubUnit
+                            ? ` (${formatNumber(Math.abs(m.qty_change) * mp.priceRatio)}${mp.priceUnit})`
+                            : ''}{' '}
+                          × {formatMoney(m.unit_price)}
+                          {mp.isBySubUnit ? `/${mp.priceUnit}` : ''}
+                        </span>
+                        <span className="font-medium text-[#09090B]">
+                          {formatMoney(m.line_amount)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex justify-between font-mono tabular-nums text-[11px] text-zinc-600">
-                      <span>
-                        {formatNumber(Math.abs(m.qty_change))} {m.unit} × {formatMoney(m.unit_price)}
-                      </span>
-                      <span className="font-medium text-[#09090B]">
-                        {formatMoney(m.line_amount)}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 

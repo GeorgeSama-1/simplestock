@@ -23,7 +23,12 @@ import type {
   StockOrder,
   StockOrderDetail,
 } from '../types';
-import { formatDateTime, formatMoney, formatNumber } from '../utils/format';
+import {
+  formatDateTime,
+  formatMoney,
+  formatNumber,
+  getMovementPricing,
+} from '../utils/format';
 
 interface OrdersPartnersPageProps {
   privacyMode: boolean;
@@ -926,6 +931,7 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
                         <tbody className="divide-y divide-[#EEF0F4]">
                           {selectedOrder.movements.map((m) => {
                             const mask = privacyMode && m.move_type === 'IN';
+                            const mp = getMovementPricing(m);
                             return (
                               <tr key={m.id}>
                                 <td className="px-3 py-2.5">
@@ -936,13 +942,22 @@ export const OrdersPartnersPage: React.FC<OrdersPartnersPageProps> = ({
                                   </div>
                                 </td>
                                 <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
-                                  {m.qty_change > 0
-                                    ? `+${formatNumber(m.qty_change)}`
-                                    : formatNumber(m.qty_change)}{' '}
-                                  {m.unit}
+                                  <div>
+                                    {m.qty_change > 0
+                                      ? `+${formatNumber(m.qty_change)}`
+                                      : formatNumber(m.qty_change)}{' '}
+                                    {m.unit}
+                                  </div>
+                                  {mp.isBySubUnit && (
+                                    <div className="text-[10px] text-slate-400">
+                                      共 {formatNumber(Math.abs(m.qty_change) * mp.priceRatio)}{' '}
+                                      {mp.priceUnit}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-slate-600">
                                   {formatMoney(m.unit_price, mask)}
+                                  {!mask && mp.isBySubUnit ? `/${mp.priceUnit}` : ''}
                                 </td>
                                 <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-[#111318]">
                                   {formatMoney(m.line_amount, mask)}

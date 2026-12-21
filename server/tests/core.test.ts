@@ -454,4 +454,67 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     });
     assert.equal(afterLogout.status, 401);
   });
+
+  it('按箱/袋管库存、按斤固定换算计价：金额、移动加权成本、库存货值与历史毛利快照准确', () => {
+    const statsBefore = repos.orders.getDashboardStats();
+
+    // 1 箱 = 40 斤，按斤计价：期初 2 箱，进价 10 元/斤，售价 12.5 元/斤
+    const item = stockService.createItem({
+      name: '散装原味瓜子',
+      unit: '箱',
+      sub_unit: '斤',
+      unit_ratio: 40,
+      price_by_sub_unit: 1,
+      cost_price: 10,
+      sale_price: 12.5,
+      initial_qty: 2,
+    });
+    assert.equal(item.price_by_sub_unit, 1);
+    assert.equal(item.current_qty, 2);
+
+    // 采购入库 3 箱，进价 12 元/斤 -> 总额 = 3 * 40 * 12 = 1440，移动加权成本 = (2*10 + 3*12)/5 = 11.20 元/斤
+    const inOrder = stockService.createOrder({
+      order_type: 'IN',
+      lines: [{ item_id: item.id, qty: 3, unit_price: 12 }],
+    });
+    assert.equal(inOrder.total_amount, 1440);
+    assert.equal(inOrder.movements[0].price_unit, '斤');
+    assert.equal(inOrder.movements[0].price_ratio, 40);
+
+    const afterIn = repos.items.findById(item.id)!;
+    assert.equal(afterIn.current_qty, 5);
+    assert.equal(afterIn.cost_price, 11.2);
+
+    // 销售出库 2 箱，售价 13 元/斤 -> 总额 = 2 * 40 * 13 = 1040，成本 = 2 * 40 * 11.2 = 896，毛利 = 144
+    const outOrder = stockService.createOrder({
+      order_type: 'OUT',
+      lines: [{ item_id: item.id, qty: 2, unit_price: 13 }],
+    });
+    assert.equal(outOrder.total_amount, 1040);
+    assert.equal(outOrder.movements[0].price_unit, '斤');
+    assert.equal(outOrder.movements[0].price_ratio, 40);
+    assert.equal(outOrder.movements[0].cost_snapshot, 11.2);
+
+    const afterOut = repos.items.findById(item.id)!;
+    assert.equal(afterOut.current_qty, 3);
+
+    // 剩余 3 箱货值 = 3 * 40 * 11.2 = 1344
+    const statsAfter = repos.orders.getDashboardStats();
+    assert.equal(
+      Number((statsAfter.total_stock_value - statsBefore.total_stock_value).toFixed(2)),
+      1344
+    );
+    assert.equal(Number((statsAfter.today_sales - statsBefore.today_sales).toFixed(2)), 1040);
+    assert.equal(Number((statsAfter.today_cost - statsBefore.today_cost).toFixed(2)), 896);
+    assert.equal(Number((statsAfter.today_profit - statsBefore.today_profit).toFixed(2)), 144);
+    assert.equal(Number((statsAfter.monthly_profit - statsBefore.monthly_profit).toFixed(2)), 144);
+
+    // 后续把换算比例改成 50 斤/箱，历史出库流水的 price_ratio 快照仍锁定为 40，历史毛利不变
+    stockService.updateItem(item.id, { unit_ratio: 50 });
+    const statsAfterEdit = repos.orders.getDashboardStats();
+    assert.equal(
+      Number((statsAfterEdit.today_profit - statsBefore.today_profit).toFixed(2)),
+      144
+    );
+  });
 });

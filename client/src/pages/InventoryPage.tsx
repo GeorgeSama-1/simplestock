@@ -21,7 +21,14 @@ import { CreateItemModal } from '../components/CreateItemModal';
 import { ItemDrawer } from '../components/ItemDrawer';
 import { StockStatusBadge } from '../components/StatusBadge';
 import type { Item, Location, OrderType } from '../types';
-import { formatMoney, formatNumber, formatSubUnit } from '../utils/format';
+import {
+  formatMoney,
+  formatNumber,
+  formatSubUnit,
+  getPricingRatio,
+  getPricingUnit,
+  isPricedBySubUnit,
+} from '../utils/format';
 
 interface InventoryPageProps {
   privacyMode: boolean;
@@ -155,21 +162,30 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
         header: () => <div className="text-right">默认售价</div>,
         cell: (info) => {
           const it = info.row.original;
+          const pUnit = getPricingUnit(it);
+          const bySub = isPricedBySubUnit(it);
           return (
             <div
               className="text-right font-mono tabular-nums font-medium text-[#111318] whitespace-nowrap"
               title={
                 it.wholesale_price > 0
-                  ? `批发价：${formatMoney(it.wholesale_price)}`
+                  ? `批发价：${formatMoney(it.wholesale_price)}/${pUnit}`
+                  : bySub
+                  ? `折合 ${formatMoney(it.sale_price * getPricingRatio(it))}/${it.unit}`
                   : '未设置批发价'
               }
             >
               {formatMoney(it.sale_price)}
-              {it.wholesale_price > 0 && (
+              <span className="text-[10px] font-normal text-slate-400">/{pUnit}</span>
+              {it.wholesale_price > 0 ? (
                 <span className="block text-[10px] font-normal text-slate-400">
-                  批 {formatMoney(it.wholesale_price)}
+                  批 {formatMoney(it.wholesale_price)}/{pUnit}
                 </span>
-              )}
+              ) : bySub ? (
+                <span className="block text-[10px] font-normal text-slate-400">
+                  ≈ {formatMoney(it.sale_price * getPricingRatio(it))}/{it.unit}
+                </span>
+              ) : null}
             </div>
           );
         },
@@ -180,11 +196,15 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
       cols.push(
         columnHelper.accessor('cost_price', {
           header: () => <div className="text-right">加权进价</div>,
-          cell: (info) => (
-            <div className="text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-              {formatMoney(info.getValue())}
-            </div>
-          ),
+          cell: (info) => {
+            const it = info.row.original;
+            return (
+              <div className="text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                {formatMoney(info.getValue())}
+                <span className="text-[10px] text-slate-400">/{getPricingUnit(it)}</span>
+              </div>
+            );
+          },
         })
       );
     }
@@ -524,12 +544,19 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                       <div className="text-right font-mono tabular-nums mr-1">
                         <div className="text-sm font-semibold text-[#111318]">
                           {formatMoney(it.sale_price)}
+                          <span className="text-[10px] font-normal text-slate-400">
+                            /{getPricingUnit(it)}
+                          </span>
                         </div>
-                        {it.wholesale_price > 0 && (
+                        {it.wholesale_price > 0 ? (
                           <div className="text-[10px] text-slate-400">
-                            批 {formatMoney(it.wholesale_price)}
+                            批 {formatMoney(it.wholesale_price)}/{getPricingUnit(it)}
                           </div>
-                        )}
+                        ) : isPricedBySubUnit(it) ? (
+                          <div className="text-[10px] text-slate-400">
+                            1{it.unit}={formatNumber(it.unit_ratio)}{it.sub_unit}
+                          </div>
+                        ) : null}
                       </div>
                       <div
                         className="flex items-center gap-1.5"
@@ -595,7 +622,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                           )}
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-                          {it.sku_code} · 售 {formatMoney(it.sale_price)}
+                          {it.sku_code} · 售 {formatMoney(it.sale_price)}/{getPricingUnit(it)}
                         </div>
                       </div>
                       <div className="flex items-center gap-2.5 shrink-0">

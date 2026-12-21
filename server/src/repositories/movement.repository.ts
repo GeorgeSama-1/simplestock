@@ -20,6 +20,8 @@ export interface CreateMovementRecord {
   qty_change: number;
   balance_after: number;
   unit_price: number;
+  price_unit?: string;
+  price_ratio?: number;
   cost_snapshot: number;
   line_amount: number;
   location_id: number | null;
@@ -34,15 +36,17 @@ export class MovementRepository {
 
   create(record: CreateMovementRecord): StockMovement {
     const db = this.dbManager.getConnection();
+    const priceUnit = record.price_unit ?? '';
+    const priceRatio = record.price_ratio && record.price_ratio > 0 ? record.price_ratio : 1;
     const res = record.created_at
       ? db
           .prepare(
             `
             INSERT INTO stock_movements (
               order_id, item_id, move_type, qty_change, balance_after,
-              unit_price, cost_snapshot, line_amount, location_id,
+              unit_price, price_unit, price_ratio, cost_snapshot, line_amount, location_id,
               batch_no, partner_name, note, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `
           )
           .run(
@@ -52,6 +56,8 @@ export class MovementRepository {
             record.qty_change,
             record.balance_after,
             record.unit_price,
+            priceUnit,
+            priceRatio,
             record.cost_snapshot,
             record.line_amount,
             record.location_id,
@@ -65,9 +71,9 @@ export class MovementRepository {
             `
             INSERT INTO stock_movements (
               order_id, item_id, move_type, qty_change, balance_after,
-              unit_price, cost_snapshot, line_amount, location_id,
+              unit_price, price_unit, price_ratio, cost_snapshot, line_amount, location_id,
               batch_no, partner_name, note
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `
           )
           .run(
@@ -77,6 +83,8 @@ export class MovementRepository {
             record.qty_change,
             record.balance_after,
             record.unit_price,
+            priceUnit,
+            priceRatio,
             record.cost_snapshot,
             record.line_amount,
             record.location_id,
