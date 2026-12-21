@@ -1,77 +1,82 @@
-import { Download } from 'lucide-react';
-import { useEffect, useState } from 'react';
-
-interface InstallPrompt extends Event {
-  prompt(): Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
-
-// The browser can offer installation before the login screen is mounted.
-let pending: InstallPrompt | null = null;
-let installed = false;
-window.addEventListener('beforeinstallprompt', (event) => {
-  event.preventDefault();
-  pending = event as InstallPrompt;
-  installed = false;
-});
-window.addEventListener('appinstalled', () => {
-  installed = true;
-  pending = null;
-});
-
-function instructions() {
-  const ua = navigator.userAgent;
-  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) {
-    return '用 Safari 打开此页，轻点「共享」→「添加到主屏幕」。如果看到「作为网页 App 打开」，请打开该选项，再轻点「添加」。';
-  }
-  if (/Android/.test(ua)) return '用 Chrome 打开此页，在右上角菜单中选择「添加到主屏幕」→「安装」。';
-  if (/Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium/.test(ua)) {
-    return '在 macOS 14 或更高版本的 Safari 中，选择「文件」→「添加到程序坞」。';
-  }
-  if (/Edg\//.test(ua)) return '打开 Edge 右上角菜单，在「应用」中选择安装此网站。';
-  return '用 Chrome 打开此页，在右上角菜单中选择「投放、保存和分享」→「将网页安装为应用」。也可以点击地址栏中的安装图标。';
-}
+import { Check, Copy, Download } from 'lucide-react';
+import { useState } from 'react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export function InstallApp() {
-  const standalone = window.matchMedia('(display-mode: standalone)');
-  const [hidden, setHidden] = useState(() => installed || standalone.matches ||
-    (navigator as Navigator & { standalone?: boolean }).standalone === true);
-  const [guide, setGuide] = useState(false);
-  useEffect(() => {
-    const hide = () => setHidden(true);
-    const show = () => setHidden(standalone.matches);
-    window.addEventListener('appinstalled', hide);
-    window.addEventListener('beforeinstallprompt', show);
-    return () => {
-      window.removeEventListener('appinstalled', hide);
-      window.removeEventListener('beforeinstallprompt', show);
-    };
-  }, []);
-  if (hidden) return null;
+  const { isInstallable, isInstalled, guide, install } = usePWAInstall();
+  const [openGuide, setOpenGuide] = useState(false);
+  const [copied, setCopied] = useState(false);
 
-  async function install() {
-    if (!pending) return setGuide((value) => !value);
-    const event = pending;
-    pending = null;
-    setGuide(false);
+  if (isInstalled) return null;
+
+  async function handleInstall() {
+    if (isInstallable) {
+      const outcome = await install();
+      if (outcome === 'accepted' || outcome === 'dismissed') {
+        setOpenGuide(false);
+        return;
+      }
+    }
+    setOpenGuide((value) => !value);
+  }
+
+  async function handleCopy() {
     try {
-      await event.prompt();
-      if ((await event.userChoice).outcome === 'accepted') setHidden(true);
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
     } catch {
-      setGuide(true);
+      // ignore clipboard restrictions
     }
   }
 
   return (
     <div className="text-center">
-      <button type="button" className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-2.5 text-[13px] font-medium text-[#4D596B] transition-colors hover:bg-[#EDEFF3] hover:text-[#1F2329] focus-visible:outline-2 focus-visible:outline-[#D9463B]"
-        onClick={install} aria-expanded={guide}>
-        <Download className="size-4" />安装应用
+      <button
+        type="button"
+        className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-2.5 text-[13px] font-medium text-[#4D596B] transition-colors hover:bg-[#EDEFF3] hover:text-[#1F2329] focus-visible:outline-2 focus-visible:outline-[#D9463B]"
+        onClick={() => void handleInstall()}
+        aria-expanded={openGuide}
+      >
+        <Download className="size-4" />
+        {guide.buttonLabel}
       </button>
-      {guide && (
-        <div role="status" className="mx-auto mt-1 max-w-[388px] rounded-xl border border-[#E6E8EE] bg-white p-4 text-left text-[13px] leading-relaxed text-slate-600">
-          <p>{instructions()}</p>
-          <p className="mt-2 text-xs text-slate-500">安装后可独立打开。查看和更新库存需要联网。</p>
+      {openGuide && (
+        <div
+          role="status"
+          className="mx-auto mt-1 max-w-[388px] rounded-xl border border-[#E6E8EE] bg-white p-4 text-left text-[13px] leading-relaxed text-slate-600 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#1F2329]">{guide.title}</span>
+            <span className="rounded-full bg-[#FFF2F0] px-2 py-0.5 text-[11px] font-medium text-[#C8382E] shrink-0">
+              {guide.envLabel}
+            </span>
+          </div>
+          <ol className="space-y-1.5 text-xs list-decimal pl-4 text-slate-600">
+            {guide.steps.map((step, i) => (
+              <li key={i}>{step}</li>
+            ))}
+          </ol>
+          <p className="text-xs text-slate-500">{guide.tip}</p>
+          {guide.canCopyUrl && (
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[#1F2329] cursor-pointer"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  已复制网址
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-slate-500" />
+                  复制当前网址
+                </>
+              )}
+            </button>
+          )}
         </div>
       )}
     </div>
