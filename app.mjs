@@ -83667,12 +83667,25 @@ function isSecureRequest(c) {
 function isCrossSiteRequest(c) {
   return c.req.header("sec-fetch-site")?.trim().toLowerCase() === "cross-site";
 }
+function canDetermineScheme(c) {
+  if (isSecureRequest(c)) return true;
+  const forwardedProto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  if (forwardedProto === "http") return true;
+  const origin = c.req.header("origin")?.trim().toLowerCase() || "";
+  if (origin.startsWith("http://")) return true;
+  const referer = c.req.header("referer")?.trim().toLowerCase() || "";
+  if (referer.startsWith("http://")) return true;
+  const host = (c.req.header("x-forwarded-host")?.split(",")[0] || c.req.header("host") || "").trim().toLowerCase();
+  return /^(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+}
 function buildSessionCookie(token, secure, crossSite, maxAgeSeconds) {
-  const attrs = secure ? crossSite ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSeconds}` : `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}` : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
+  const expires = new Date(Date.now() + maxAgeSeconds * 1e3).toUTCString();
+  const attrs = secure ? crossSite ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSeconds}; Expires=${expires}` : `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}; Expires=${expires}` : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}; Expires=${expires}`;
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; ${attrs}`;
 }
 function buildClearSessionCookie(secure, crossSite) {
-  const attrs = secure ? crossSite ? "HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0" : "HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0" : "HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
+  const expired = "Thu, 01 Jan 1970 00:00:00 GMT";
+  const attrs = secure ? crossSite ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0; Expires=${expired}` : `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0; Expires=${expired}` : `HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Expires=${expired}`;
   return `${SESSION_COOKIE_NAME}=; ${attrs}`;
 }
 function resolveRequestAuth(c) {
@@ -83757,11 +83770,19 @@ function createApiApp(dbManager) {
     const mode = authService.getMode();
     const { token } = resolveRequestAuth(c);
     const verified = authService.verifyToken(token);
+    const authenticated = mode !== "unconfigured" && verified.valid;
     c.header("Cache-Control", "no-store");
+    if (authenticated && canDetermineScheme(c)) {
+      const refreshedToken = authService.issueToken();
+      c.header(
+        "Set-Cookie",
+        buildSessionCookie(refreshedToken, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
+      );
+    }
     return c.json({
       mode,
       configured: mode !== "unconfigured",
-      authenticated: mode !== "unconfigured" && verified.valid
+      authenticated
     });
   });
   api.post("/auth/setup", async (c) => {
@@ -83819,7 +83840,12 @@ function createApiApp(dbManager) {
     }
     const secure = isSecureRequest(c);
     c.header("Cache-Control", "no-store");
-    c.header("Set-Cookie", buildClearSessionCookie(secure, isCrossSiteRequest(c)));
+    if (secure) {
+      c.header("Set-Cookie", buildClearSessionCookie(true, false), { append: true });
+      c.header("Set-Cookie", buildClearSessionCookie(true, true), { append: true });
+    } else {
+      c.header("Set-Cookie", buildClearSessionCookie(false, false));
+    }
     return c.json({ ok: true });
   });
   api.post("/auth/change-password", async (c) => {
@@ -84131,6 +84157,13 @@ function createFullApp(dbManager, clientDistDir) {
   app.route("/api", apiApp);
   if (fs3.existsSync(clientDistDir)) {
     const relativeDist = path2.relative(process.cwd(), clientDistDir) || "./client/dist";
+    app.use("*", async (c, next) => {
+      await next();
+      const p = c.req.path;
+      if (p === "/" || p === "/index.html" || p === "/sw.js" || p === "/registerSW.js" || p === "/manifest.webmanifest") {
+        c.header("Cache-Control", "no-cache, no-store, must-revalidate");
+      }
+    });
     app.use(
       "/assets/*",
       serveStatic({
@@ -84150,6 +84183,7 @@ function createFullApp(dbManager, clientDistDir) {
       const indexFile = path2.join(clientDistDir, "index.html");
       if (fs3.existsSync(indexFile)) {
         const html = fs3.readFileSync(indexFile, "utf8");
+        c.header("Cache-Control", "no-cache, no-store, must-revalidate");
         return c.html(html);
       }
       return c.text("Frontend build not found. Run npm run build first.", 404);
