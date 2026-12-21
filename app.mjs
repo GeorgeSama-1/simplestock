@@ -83636,8 +83636,9 @@ function extractBearerToken(headerValue) {
   const match2 = /^Bearer\s+(.+)$/i.exec(headerValue.trim());
   return match2?.[1]?.trim() || void 0;
 }
-function extractCookieToken(cookieHeader, name) {
-  if (!cookieHeader) return void 0;
+function extractCookieTokens(cookieHeader, name) {
+  if (!cookieHeader) return [];
+  const tokens = [];
   const parts = cookieHeader.split(";");
   for (const part of parts) {
     const eqIdx = part.indexOf("=");
@@ -83645,21 +83646,23 @@ function extractCookieToken(cookieHeader, name) {
     const key = part.slice(0, eqIdx).trim();
     if (key !== name) continue;
     const rawVal = part.slice(eqIdx + 1).trim();
-    if (!rawVal) return void 0;
+    if (!rawVal) continue;
     try {
-      return decodeURIComponent(rawVal);
+      tokens.push(decodeURIComponent(rawVal));
     } catch {
-      return rawVal;
+      tokens.push(rawVal);
     }
   }
-  return void 0;
+  return tokens;
 }
 function isSecureRequest(c) {
+  const origin = c.req.header("origin")?.trim().toLowerCase() || "";
+  if (origin.startsWith("http://")) return false;
+  if (origin.startsWith("https://")) return true;
   const forwardedProto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
   if (forwardedProto === "https") return true;
+  if (forwardedProto === "http") return false;
   if (c.req.url.startsWith("https://")) return true;
-  const origin = c.req.header("origin")?.trim().toLowerCase() || "";
-  if (origin.startsWith("https://")) return true;
   const referer = c.req.header("referer")?.trim().toLowerCase() || "";
   if (referer.startsWith("https://")) return true;
   return false;
@@ -83688,12 +83691,18 @@ function buildClearSessionCookie(secure, crossSite) {
   const attrs = secure ? crossSite ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0; Expires=${expired}` : `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0; Expires=${expired}` : `HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Expires=${expired}`;
   return `${SESSION_COOKIE_NAME}=; ${attrs}`;
 }
-function resolveRequestAuth(c) {
+function resolveVerifiedAuth(c, authService) {
   const bearer = extractBearerToken(c.req.header("authorization"));
-  if (bearer) return { token: bearer, source: "bearer" };
-  const cookieToken = extractCookieToken(c.req.header("cookie"), SESSION_COOKIE_NAME);
-  if (cookieToken) return { token: cookieToken, source: "cookie" };
-  return { token: void 0, source: "none" };
+  if (bearer && authService.verifyToken(bearer).valid) {
+    return { valid: true, source: "bearer" };
+  }
+  const cookieTokens = extractCookieTokens(c.req.header("cookie"), SESSION_COOKIE_NAME);
+  for (const cookieToken of cookieTokens) {
+    if (authService.verifyToken(cookieToken).valid) {
+      return { valid: true, source: "cookie" };
+    }
+  }
+  return { valid: false, source: "none" };
 }
 function isSafeCsrfRequest(c) {
   if (c.req.header("x-requested-with")?.trim().toLowerCase() === "fetch") {
@@ -83768,10 +83777,11 @@ function createApiApp(dbManager) {
   api.get("/health", (c) => c.json({ ok: true, timestamp: (/* @__PURE__ */ new Date()).toISOString() }));
   api.get("/auth/status", (c) => {
     const mode = authService.getMode();
-    const { token } = resolveRequestAuth(c);
-    const verified = authService.verifyToken(token);
-    const authenticated = mode !== "unconfigured" && verified.valid;
-    c.header("Cache-Control", "no-store");
+    const resolved = resolveVerifiedAuth(c, authService);
+    const authenticated = mode !== "unconfigured" && resolved.valid;
+    c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+    c.header("Pragma", "no-cache");
+    c.header("Vary", "Cookie, Authorization");
     if (authenticated && canDetermineScheme(c)) {
       const refreshedToken = authService.issueToken();
       c.header(
@@ -83788,7 +83798,8 @@ function createApiApp(dbManager) {
   api.post("/auth/setup", async (c) => {
     const body = authSetupSchema.parse(await c.req.json());
     const result = authService.setupInitialPassword(body.password);
-    c.header("Cache-Control", "no-store");
+    c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+    c.header("Pragma", "no-cache");
     c.header(
       "Set-Cookie",
       buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
@@ -83799,7 +83810,8 @@ function createApiApp(dbManager) {
     const body = authLoginSchema.parse(await c.req.json());
     const clientKey = getClientRateLimitKey(c);
     const result = authService.login(body.password, clientKey);
-    c.header("Cache-Control", "no-store");
+    c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+    c.header("Pragma", "no-cache");
     c.header(
       "Set-Cookie",
       buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
@@ -83807,9 +83819,8 @@ function createApiApp(dbManager) {
     return c.json({ ok: true, token: result.token, mode: result.mode });
   });
   api.use("*", async (c, next) => {
-    const { token, source } = resolveRequestAuth(c);
-    const verified = authService.verifyToken(token);
-    if (!verified.valid) {
+    const resolved = resolveVerifiedAuth(c, authService);
+    if (!resolved.valid) {
       return c.json(
         {
           error: "\u8BF7\u5148\u8F93\u5165\u8BBF\u95EE\u5BC6\u7801\u89E3\u9501\u7CFB\u7EDF",
@@ -83820,7 +83831,7 @@ function createApiApp(dbManager) {
     }
     const method = c.req.method.toUpperCase();
     const isMutating = method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
-    if (source === "cookie" && isMutating && !isSafeCsrfRequest(c)) {
+    if (resolved.source === "cookie" && isMutating && !isSafeCsrfRequest(c)) {
       return c.json(
         {
           error: "\u8BF7\u6C42\u6765\u6E90\u6821\u9A8C\u672A\u901A\u8FC7\uFF0C\u8BF7\u5237\u65B0\u9875\u9762\u540E\u91CD\u8BD5",
@@ -83833,13 +83844,16 @@ function createApiApp(dbManager) {
   });
   api.post("/auth/logout", (c) => {
     const bearer = extractBearerToken(c.req.header("authorization"));
-    const cookieToken = extractCookieToken(c.req.header("cookie"), SESSION_COOKIE_NAME);
+    const cookieTokens = extractCookieTokens(c.req.header("cookie"), SESSION_COOKIE_NAME);
     authService.revokeToken(bearer);
-    if (cookieToken && cookieToken !== bearer) {
-      authService.revokeToken(cookieToken);
+    for (const cookieToken of cookieTokens) {
+      if (cookieToken !== bearer) {
+        authService.revokeToken(cookieToken);
+      }
     }
     const secure = isSecureRequest(c);
-    c.header("Cache-Control", "no-store");
+    c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+    c.header("Pragma", "no-cache");
     if (secure) {
       c.header("Set-Cookie", buildClearSessionCookie(true, false), { append: true });
       c.header("Set-Cookie", buildClearSessionCookie(true, true), { append: true });
@@ -83851,7 +83865,8 @@ function createApiApp(dbManager) {
   api.post("/auth/change-password", async (c) => {
     const body = authChangePasswordSchema.parse(await c.req.json());
     const result = authService.changePassword(body.currentPassword, body.newPassword);
-    c.header("Cache-Control", "no-store");
+    c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+    c.header("Pragma", "no-cache");
     c.header(
       "Set-Cookie",
       buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
