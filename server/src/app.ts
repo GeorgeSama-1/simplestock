@@ -25,6 +25,21 @@ export function createFullApp(dbManager: DatabaseManager, clientDistDir: string)
   if (fs.existsSync(clientDistDir)) {
     const relativeDist = path.relative(process.cwd(), clientDistDir) || './client/dist';
 
+    // 防止安卓/iOS PWA 长期缓存旧版 Service Worker 或 index.html 导致无法及时生效
+    app.use('*', async (c, next) => {
+      await next();
+      const p = c.req.path;
+      if (
+        p === '/' ||
+        p === '/index.html' ||
+        p === '/sw.js' ||
+        p === '/registerSW.js' ||
+        p === '/manifest.webmanifest'
+      ) {
+        c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+    });
+
     app.use(
       '/assets/*',
       serveStatic({
@@ -47,6 +62,7 @@ export function createFullApp(dbManager: DatabaseManager, clientDistDir: string)
       const indexFile = path.join(clientDistDir, 'index.html');
       if (fs.existsSync(indexFile)) {
         const html = fs.readFileSync(indexFile, 'utf8');
+        c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
         return c.html(html);
       }
       return c.text('Frontend build not found. Run npm run build first.', 404);

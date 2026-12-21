@@ -65,6 +65,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
+  const [authNetworkError, setAuthNetworkError] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('db');
   const [authenticated, setAuthenticated] = useState(false);
 
@@ -86,16 +87,26 @@ export default function App() {
   const [ordersPartnerId, setOrdersPartnerId] = useState<number | null>(null);
   const [printOrder, setPrintOrder] = useState<StockOrderDetail | null>(null);
 
-  const checkAuthStatus = useCallback(async () => {
-    try {
-      const status = await api.getAuthStatus();
-      setAuthMode(status.mode);
-      setAuthenticated(status.authenticated);
-    } catch {
-      setAuthenticated(false);
-    } finally {
-      setAuthChecking(false);
+  const checkAuthStatus = useCallback(async (withRetry = true) => {
+    setAuthNetworkError(false);
+    const maxAttempts = withRetry ? 3 : 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const status = await api.getAuthStatus();
+        setAuthMode(status.mode);
+        setAuthenticated(status.authenticated);
+        setAuthNetworkError(false);
+        setAuthChecking(false);
+        return;
+      } catch {
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, attempt === 1 ? 450 : 1100));
+        }
+      }
     }
+    // 移动端冷启动若因网络尚未唤醒导致请求失败，不误判为退出登录，提示重试
+    setAuthNetworkError(true);
+    setAuthChecking(false);
   }, []);
 
   useEffect(() => {
@@ -103,11 +114,27 @@ export default function App() {
       setAuthenticated(false);
       setCmdOpen(false);
       setPrintOrder(null);
-      void checkAuthStatus();
+      void checkAuthStatus(false);
     });
-    void checkAuthStatus();
+    void checkAuthStatus(true);
     return () => setUnauthorizedHandler(null);
   }, [checkAuthStatus]);
+
+  useEffect(() => {
+    if (!authNetworkError) return;
+    const retryWhenOnline = () => {
+      if (document.visibilityState !== 'hidden') {
+        setAuthChecking(true);
+        void checkAuthStatus(true);
+      }
+    };
+    window.addEventListener('online', retryWhenOnline);
+    document.addEventListener('visibilitychange', retryWhenOnline);
+    return () => {
+      window.removeEventListener('online', retryWhenOnline);
+      document.removeEventListener('visibilitychange', retryWhenOnline);
+    };
+  }, [authNetworkError, checkAuthStatus]);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -195,6 +222,34 @@ export default function App() {
     return (
       <div className="min-h-dvh w-full bg-[#F6F7F9] flex items-center justify-center">
         <div className="text-xs text-slate-400">正在检查访问权限...</div>
+      </div>
+    );
+  }
+
+  if (authNetworkError && !authenticated) {
+    return (
+      <div className="min-h-dvh w-full bg-[#F7F8FA] flex items-center justify-center p-5">
+        <div className="surface-card w-full max-w-[360px] p-6 text-center space-y-4">
+          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
+            <Lock className="h-5 w-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-base font-semibold text-[#1F2329]">暂时无法连接服务器</h1>
+            <p className="text-xs leading-relaxed text-slate-500">
+              可能是手机网络刚唤醒或服务正在启动，登录状态尚未失效，请点下方按钮重试。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthChecking(true);
+              void checkAuthStatus(true);
+            }}
+            className="btn-primary w-full rounded-lg py-2.5 text-sm font-medium cursor-pointer"
+          >
+            重新连接
+          </button>
+        </div>
       </div>
     );
   }

@@ -62,10 +62,11 @@ const SKIP_401_LOGOUT_PATHS = ['/api/auth/login', '/api/auth/setup', '/api/auth/
 const apiPrefix = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const skipJsonContentType = init?.body === undefined || init.body instanceof FormData;
   const res = await fetch(apiPrefix + url, {
     credentials: 'include',
     ...init,
-    headers: buildAuthHeaders(init?.headers, init?.body instanceof FormData),
+    headers: buildAuthHeaders(init?.headers, skipJsonContentType),
   });
 
   if (!res.ok) {

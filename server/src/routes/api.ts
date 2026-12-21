@@ -199,28 +199,46 @@ function isCrossSiteRequest(c: {
   return c.req.header('sec-fetch-site')?.trim().toLowerCase() === 'cross-site';
 }
 
+function canDetermineScheme(c: {
+  req: { header: (name: string) => string | undefined; url: string };
+}): boolean {
+  if (isSecureRequest(c)) return true;
+  const forwardedProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  if (forwardedProto === 'http') return true;
+  const origin = c.req.header('origin')?.trim().toLowerCase() || '';
+  if (origin.startsWith('http://')) return true;
+  const referer = c.req.header('referer')?.trim().toLowerCase() || '';
+  if (referer.startsWith('http://')) return true;
+  const host = (c.req.header('x-forwarded-host')?.split(',')[0] || c.req.header('host') || '')
+    .trim()
+    .toLowerCase();
+  return /^(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+}
+
 function buildSessionCookie(
   token: string,
   secure: boolean,
   crossSite: boolean,
   maxAgeSeconds: number
 ): string {
-  // 跨站 iframe（如预览窗口）必须使用 SameSite=None; Partitioned；
-  // 独立手机 App / 直接访问的 HTTPS 站点使用 SameSite=Lax，避免被 iOS Safari 等浏览器按跨站 Cookie 清理
+  // 同时输出 Max-Age 与 Expires，兼容安卓国产浏览器 / WebView / WebAPK，避免退出应用后被当作临时会话 Cookie 清理；
+  // 跨站 iframe 使用 SameSite=None; Partitioned，独立手机 App / 直接访问的 HTTPS 站点使用 SameSite=Lax
+  const expires = new Date(Date.now() + maxAgeSeconds * 1000).toUTCString();
   const attrs = secure
     ? crossSite
-      ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSeconds}`
-      : `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`
-    : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
+      ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSeconds}; Expires=${expires}`
+      : `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}; Expires=${expires}`
+    : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}; Expires=${expires}`;
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; ${attrs}`;
 }
 
 function buildClearSessionCookie(secure: boolean, crossSite: boolean): string {
+  const expired = 'Thu, 01 Jan 1970 00:00:00 GMT';
   const attrs = secure
     ? crossSite
-      ? 'HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0'
-      : 'HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'
-    : 'HttpOnly; SameSite=Lax; Path=/; Max-Age=0';
+      ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0; Expires=${expired}`
+      : `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0; Expires=${expired}`
+    : `HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Expires=${expired}`;
   return `${SESSION_COOKIE_NAME}=; ${attrs}`;
 }
 
@@ -335,11 +353,20 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     const mode = authService.getMode();
     const { token } = resolveRequestAuth(c);
     const verified = authService.verifyToken(token);
+    const authenticated = mode !== 'unconfigured' && verified.valid;
     c.header('Cache-Control', 'no-store');
+    if (authenticated && canDetermineScheme(c)) {
+      // 滑动续期：每次打开应用自动刷新 30 天持久会话 Cookie（含 Expires），避免旧 Cookie 过期或被移动端清理
+      const refreshedToken = authService.issueToken();
+      c.header(
+        'Set-Cookie',
+        buildSessionCookie(refreshedToken, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
+      );
+    }
     return c.json({
       mode,
       configured: mode !== 'unconfigured',
-      authenticated: mode !== 'unconfigured' && verified.valid,
+      authenticated,
     });
   });
 
@@ -402,7 +429,12 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     }
     const secure = isSecureRequest(c);
     c.header('Cache-Control', 'no-store');
-    c.header('Set-Cookie', buildClearSessionCookie(secure, isCrossSiteRequest(c)));
+    if (secure) {
+      c.header('Set-Cookie', buildClearSessionCookie(true, false), { append: true });
+      c.header('Set-Cookie', buildClearSessionCookie(true, true), { append: true });
+    } else {
+      c.header('Set-Cookie', buildClearSessionCookie(false, false));
+    }
     return c.json({ ok: true });
   });
 

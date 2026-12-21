@@ -346,16 +346,21 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     const setCookie = loginRes.headers.get('set-cookie') || '';
     assert.ok(setCookie.includes('simplestock_session='));
     assert.ok(setCookie.includes('HttpOnly'));
+    assert.ok(setCookie.includes('Max-Age='));
+    assert.ok(setCookie.includes('Expires='));
 
     const cookiePair = setCookie.split(';')[0]!;
 
-    // 仅带 Cookie 访问 /auth/status 应返回 authenticated: true
+    // 仅带 Cookie 访问 /auth/status 应返回 authenticated: true 并滑动续期 Cookie
     const statusRes = await api.request('/auth/status', {
-      headers: { Cookie: cookiePair },
+      headers: { Cookie: cookiePair, Referer: 'http://localhost:3000/' },
     });
     assert.equal(statusRes.status, 200);
     const statusJson = (await statusRes.json()) as { authenticated: boolean };
     assert.equal(statusJson.authenticated, true);
+    const refreshedCookie = statusRes.headers.get('set-cookie') || '';
+    assert.ok(refreshedCookie.includes('simplestock_session='));
+    assert.ok(refreshedCookie.includes('Expires='));
 
     // 仅带 Cookie 进行写操作但缺少 X-Requested-With / Origin -> 403 CSRF_REJECTED
     const csrfBlocked = await api.request('/settings', {
@@ -403,6 +408,7 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     assert.ok(iframeCookie.includes('Secure'));
     assert.ok(iframeCookie.includes('SameSite=None'));
     assert.ok(iframeCookie.includes('Partitioned'));
+    assert.ok(iframeCookie.includes('Expires='));
 
     const pwaLogin = await restartedApi.request('/auth/login', {
       method: 'POST',
@@ -416,6 +422,7 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     const pwaCookie = pwaLogin.headers.get('set-cookie') || '';
     assert.ok(pwaCookie.includes('Secure'));
     assert.ok(pwaCookie.includes('SameSite=Lax'));
+    assert.ok(pwaCookie.includes('Expires='));
 
     // 退出登录应吊销会话并清除 Cookie
     const logoutRes = await restartedApi.request('/auth/logout', {
@@ -426,7 +433,9 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
       },
     });
     assert.equal(logoutRes.status, 200);
-    assert.ok((logoutRes.headers.get('set-cookie') || '').includes('Max-Age=0'));
+    const clearCookieHeader = logoutRes.headers.get('set-cookie') || '';
+    assert.ok(clearCookieHeader.includes('Max-Age=0'));
+    assert.ok(clearCookieHeader.includes('Expires=Thu, 01 Jan 1970 00:00:00 GMT'));
 
     // 退出后原 Cookie 立即失效
     const afterLogout = await restartedApi.request('/dashboard', {
