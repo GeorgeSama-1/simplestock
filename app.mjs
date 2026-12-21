@@ -45,7 +45,7 @@ var require_main = __commonJS({
     var fs4 = __require("fs");
     var path3 = __require("path");
     var os = __require("os");
-    var crypto4 = __require("crypto");
+    var crypto5 = __require("crypto");
     var TIPS = [
       "\u25C8 encrypted .env [www.dotenvx.com]",
       "\u25C8 secrets for agents [www.dotenvx.com]",
@@ -289,7 +289,7 @@ var require_main = __commonJS({
       const authTag = ciphertext.subarray(-16);
       ciphertext = ciphertext.subarray(12, -16);
       try {
-        const aesgcm = crypto4.createDecipheriv("aes-256-gcm", key, nonce);
+        const aesgcm = crypto5.createDecipheriv("aes-256-gcm", key, nonce);
         aesgcm.setAuthTag(authTag);
         return `${aesgcm.update(ciphertext)}${aesgcm.final()}`;
       } catch (error62) {
@@ -58013,6 +58013,7 @@ var PaymentRepository = class {
 };
 
 // server/src/repositories/settings.repository.ts
+import crypto3 from "node:crypto";
 var DEFAULT_SETTINGS = {
   shop_name: "\u6781\u7B80\u8FDB\u9500\u5B58\u5546\u884C",
   shop_phone: "",
@@ -58096,6 +58097,46 @@ var SettingsRepository = class {
       `).run("auth_password_hash", hash2);
     });
   }
+  getOrCreateAuthSigningSecret() {
+    const db = this.dbManager.getConnection();
+    const existing = db.prepare("SELECT value FROM app_settings WHERE key = ?").get("auth_signing_secret");
+    if (existing?.value?.trim()) {
+      return existing.value.trim();
+    }
+    return this.dbManager.runInTransaction(() => {
+      const conn = this.dbManager.getConnection();
+      const again = conn.prepare("SELECT value FROM app_settings WHERE key = ?").get("auth_signing_secret");
+      if (again?.value?.trim()) {
+        return again.value.trim();
+      }
+      const generated = crypto3.randomBytes(32).toString("hex");
+      conn.prepare(
+        `INSERT INTO app_settings (key, value, updated_at)
+           VALUES ('auth_signing_secret', ?, datetime('now', 'localtime'))`
+      ).run(generated);
+      return generated;
+    });
+  }
+  getAuthTokenVersion() {
+    const db = this.dbManager.getConnection();
+    const row = db.prepare("SELECT value FROM app_settings WHERE key = ?").get("auth_token_version");
+    const parsed = row?.value ? Number.parseInt(row.value, 10) : 1;
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+  }
+  bumpAuthTokenVersion() {
+    return this.dbManager.runInTransaction(() => {
+      const nextVersion = this.getAuthTokenVersion() + 1;
+      const db = this.dbManager.getConnection();
+      db.prepare(`
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES ('auth_token_version', ?, datetime('now', 'localtime'))
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = datetime('now', 'localtime')
+      `).run(String(nextVersion));
+      return nextVersion;
+    });
+  }
 };
 
 // server/src/repositories/index.ts
@@ -58112,7 +58153,7 @@ function createRepositories(dbManager) {
 }
 
 // server/src/services/auth.service.ts
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 
 // node_modules/pinyin-pro/dist/esm/common/constant.mjs
 var DoubleUnicodePrefixReg = /^[\uD800-\uDBFF]$/;
@@ -83108,8 +83149,8 @@ function base64UrlDecode(input2) {
   return Buffer.from(b64, "base64");
 }
 function hashPasswordScrypt(password) {
-  const salt = crypto3.randomBytes(16).toString("hex");
-  const derived2 = crypto3.scryptSync(password, salt, 64).toString("hex");
+  const salt = crypto4.randomBytes(16).toString("hex");
+  const derived2 = crypto4.scryptSync(password, salt, 64).toString("hex");
   return `scrypt$${salt}$${derived2}`;
 }
 function verifyPasswordScrypt(password, stored) {
@@ -83118,23 +83159,28 @@ function verifyPasswordScrypt(password, stored) {
   const [, salt, expectedHex] = parts;
   if (!salt || !expectedHex || expectedHex.length !== 128) return false;
   const expectedBuf = Buffer.from(expectedHex, "hex");
-  const actualBuf = crypto3.scryptSync(password, salt, 64);
+  const actualBuf = crypto4.scryptSync(password, salt, 64);
   if (expectedBuf.length !== actualBuf.length) return false;
-  return crypto3.timingSafeEqual(expectedBuf, actualBuf);
+  return crypto4.timingSafeEqual(expectedBuf, actualBuf);
 }
 function verifyPasswordConstantTime(password, expected) {
-  const a = crypto3.createHash("sha256").update(password, "utf8").digest();
-  const b = crypto3.createHash("sha256").update(expected, "utf8").digest();
-  return crypto3.timingSafeEqual(a, b);
+  const a = crypto4.createHash("sha256").update(password, "utf8").digest();
+  const b = crypto4.createHash("sha256").update(expected, "utf8").digest();
+  return crypto4.timingSafeEqual(a, b);
 }
 var AuthService = class {
   constructor(settingsRepo) {
     this.settingsRepo = settingsRepo;
-    this.tokenVersion = 1;
     this.revokedJtis = /* @__PURE__ */ new Map();
     this.loginFailures = /* @__PURE__ */ new Map();
+  }
+  getSigningKey() {
     const envSecret = process.env.AUTH_SESSION_SECRET?.trim();
-    this.signingKey = envSecret ? crypto3.createHash("sha256").update(envSecret, "utf8").digest() : crypto3.randomBytes(32);
+    const rawSecret = envSecret || this.settingsRepo.getOrCreateAuthSigningSecret();
+    return crypto4.createHash("sha256").update(rawSecret, "utf8").digest();
+  }
+  getTokenVersion() {
+    return this.settingsRepo.getAuthTokenVersion();
   }
   getEnvPassword() {
     const val = process.env.ACCESS_PASSWORD?.trim();
@@ -83148,13 +83194,13 @@ var AuthService = class {
   issueToken() {
     const now = Math.floor(Date.now() / 1e3);
     const payload = {
-      jti: crypto3.randomUUID(),
+      jti: crypto4.randomUUID(),
       iat: now,
       exp: now + TOKEN_TTL_SECONDS,
-      ver: this.tokenVersion
+      ver: this.getTokenVersion()
     };
     const payloadB64 = base64UrlEncode(JSON.stringify(payload));
-    const sig = crypto3.createHmac("sha256", this.signingKey).update(payloadB64).digest();
+    const sig = crypto4.createHmac("sha256", this.getSigningKey()).update(payloadB64).digest();
     return `${payloadB64}.${base64UrlEncode(sig)}`;
   }
   verifyToken(token) {
@@ -83167,8 +83213,8 @@ var AuthService = class {
     const sigB64 = token.slice(dotIndex + 1);
     const providedSig = base64UrlDecode(sigB64);
     if (!providedSig) return { valid: false };
-    const expectedSig = crypto3.createHmac("sha256", this.signingKey).update(payloadB64).digest();
-    if (providedSig.length !== expectedSig.length || !crypto3.timingSafeEqual(providedSig, expectedSig)) {
+    const expectedSig = crypto4.createHmac("sha256", this.getSigningKey()).update(payloadB64).digest();
+    if (providedSig.length !== expectedSig.length || !crypto4.timingSafeEqual(providedSig, expectedSig)) {
       return { valid: false };
     }
     const payloadBuf = base64UrlDecode(payloadB64);
@@ -83180,7 +83226,7 @@ var AuthService = class {
         return { valid: false };
       }
       if (payload.exp <= now) return { valid: false };
-      if (payload.ver !== this.tokenVersion) return { valid: false };
+      if (payload.ver !== this.getTokenVersion()) return { valid: false };
       if (this.revokedJtis.has(payload.jti)) return { valid: false };
       return { valid: true, jti: payload.jti, exp: payload.exp };
     } catch {
@@ -83290,7 +83336,7 @@ var AuthService = class {
     }
     const newHash = hashPasswordScrypt(newPassword);
     this.settingsRepo.setAuthPasswordHash(newHash);
-    this.tokenVersion += 1;
+    this.settingsRepo.bumpAuthTokenVersion();
     this.revokedJtis.clear();
     return { token: this.issueToken(), mode: "db" };
   }
@@ -83611,15 +83657,22 @@ function extractCookieToken(cookieHeader, name) {
 function isSecureRequest(c) {
   const forwardedProto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
   if (forwardedProto === "https") return true;
-  if (forwardedProto === "http") return false;
-  return c.req.url.startsWith("https://");
+  if (c.req.url.startsWith("https://")) return true;
+  const origin = c.req.header("origin")?.trim().toLowerCase() || "";
+  if (origin.startsWith("https://")) return true;
+  const referer = c.req.header("referer")?.trim().toLowerCase() || "";
+  if (referer.startsWith("https://")) return true;
+  return false;
 }
-function buildSessionCookie(token, secure, maxAgeSeconds) {
-  const attrs = secure ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSeconds}` : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
+function isCrossSiteRequest(c) {
+  return c.req.header("sec-fetch-site")?.trim().toLowerCase() === "cross-site";
+}
+function buildSessionCookie(token, secure, crossSite, maxAgeSeconds) {
+  const attrs = secure ? crossSite ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSeconds}` : `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}` : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; ${attrs}`;
 }
-function buildClearSessionCookie(secure) {
-  const attrs = secure ? "HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0" : "HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
+function buildClearSessionCookie(secure, crossSite) {
+  const attrs = secure ? crossSite ? "HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0" : "HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0" : "HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
   return `${SESSION_COOKIE_NAME}=; ${attrs}`;
 }
 function resolveRequestAuth(c) {
@@ -83704,6 +83757,7 @@ function createApiApp(dbManager) {
     const mode = authService.getMode();
     const { token } = resolveRequestAuth(c);
     const verified = authService.verifyToken(token);
+    c.header("Cache-Control", "no-store");
     return c.json({
       mode,
       configured: mode !== "unconfigured",
@@ -83713,14 +83767,22 @@ function createApiApp(dbManager) {
   api.post("/auth/setup", async (c) => {
     const body = authSetupSchema.parse(await c.req.json());
     const result = authService.setupInitialPassword(body.password);
-    c.header("Set-Cookie", buildSessionCookie(result.token, isSecureRequest(c), TOKEN_TTL_SECONDS));
+    c.header("Cache-Control", "no-store");
+    c.header(
+      "Set-Cookie",
+      buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
+    );
     return c.json({ ok: true, token: result.token, mode: result.mode }, 201);
   });
   api.post("/auth/login", async (c) => {
     const body = authLoginSchema.parse(await c.req.json());
     const clientKey = getClientRateLimitKey(c);
     const result = authService.login(body.password, clientKey);
-    c.header("Set-Cookie", buildSessionCookie(result.token, isSecureRequest(c), TOKEN_TTL_SECONDS));
+    c.header("Cache-Control", "no-store");
+    c.header(
+      "Set-Cookie",
+      buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
+    );
     return c.json({ ok: true, token: result.token, mode: result.mode });
   });
   api.use("*", async (c, next) => {
@@ -83755,13 +83817,19 @@ function createApiApp(dbManager) {
     if (cookieToken && cookieToken !== bearer) {
       authService.revokeToken(cookieToken);
     }
-    c.header("Set-Cookie", buildClearSessionCookie(isSecureRequest(c)));
+    const secure = isSecureRequest(c);
+    c.header("Cache-Control", "no-store");
+    c.header("Set-Cookie", buildClearSessionCookie(secure, isCrossSiteRequest(c)));
     return c.json({ ok: true });
   });
   api.post("/auth/change-password", async (c) => {
     const body = authChangePasswordSchema.parse(await c.req.json());
     const result = authService.changePassword(body.currentPassword, body.newPassword);
-    c.header("Set-Cookie", buildSessionCookie(result.token, isSecureRequest(c), TOKEN_TTL_SECONDS));
+    c.header("Cache-Control", "no-store");
+    c.header(
+      "Set-Cookie",
+      buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
+    );
     return c.json({ ok: true, token: result.token, mode: result.mode });
   });
   api.get("/dashboard", (c) => {
