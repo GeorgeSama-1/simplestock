@@ -161,8 +161,9 @@ function extractBearerToken(headerValue: string | undefined): string | undefined
   return match?.[1]?.trim() || undefined;
 }
 
-function extractCookieToken(cookieHeader: string | undefined, name: string): string | undefined {
-  if (!cookieHeader) return undefined;
+function extractCookieTokens(cookieHeader: string | undefined, name: string): string[] {
+  if (!cookieHeader) return [];
+  const tokens: string[] = [];
   const parts = cookieHeader.split(';');
   for (const part of parts) {
     const eqIdx = part.indexOf('=');
@@ -170,24 +171,26 @@ function extractCookieToken(cookieHeader: string | undefined, name: string): str
     const key = part.slice(0, eqIdx).trim();
     if (key !== name) continue;
     const rawVal = part.slice(eqIdx + 1).trim();
-    if (!rawVal) return undefined;
+    if (!rawVal) continue;
     try {
-      return decodeURIComponent(rawVal);
+      tokens.push(decodeURIComponent(rawVal));
     } catch {
-      return rawVal;
+      tokens.push(rawVal);
     }
   }
-  return undefined;
+  return tokens;
 }
 
 function isSecureRequest(c: {
   req: { header: (name: string) => string | undefined; url: string };
 }): boolean {
+  const origin = c.req.header('origin')?.trim().toLowerCase() || '';
+  if (origin.startsWith('http://')) return false;
+  if (origin.startsWith('https://')) return true;
   const forwardedProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
   if (forwardedProto === 'https') return true;
+  if (forwardedProto === 'http') return false;
   if (c.req.url.startsWith('https://')) return true;
-  const origin = c.req.header('origin')?.trim().toLowerCase() || '';
-  if (origin.startsWith('https://')) return true;
   const referer = c.req.header('referer')?.trim().toLowerCase() || '';
   if (referer.startsWith('https://')) return true;
   return false;
@@ -242,14 +245,22 @@ function buildClearSessionCookie(secure: boolean, crossSite: boolean): string {
   return `${SESSION_COOKIE_NAME}=; ${attrs}`;
 }
 
-function resolveRequestAuth(c: {
-  req: { header: (name: string) => string | undefined };
-}): { token: string | undefined; source: 'bearer' | 'cookie' | 'none' } {
+function resolveVerifiedAuth(
+  c: { req: { header: (name: string) => string | undefined } },
+  authService: AuthService
+): { valid: boolean; source: 'bearer' | 'cookie' | 'none' } {
   const bearer = extractBearerToken(c.req.header('authorization'));
-  if (bearer) return { token: bearer, source: 'bearer' };
-  const cookieToken = extractCookieToken(c.req.header('cookie'), SESSION_COOKIE_NAME);
-  if (cookieToken) return { token: cookieToken, source: 'cookie' };
-  return { token: undefined, source: 'none' };
+  if (bearer && authService.verifyToken(bearer).valid) {
+    return { valid: true, source: 'bearer' };
+  }
+  // 浏览器可能同时携带多个同名 Cookie（例如不同 Path 残留的旧 Cookie），逐一验证直至命中有效令牌
+  const cookieTokens = extractCookieTokens(c.req.header('cookie'), SESSION_COOKIE_NAME);
+  for (const cookieToken of cookieTokens) {
+    if (authService.verifyToken(cookieToken).valid) {
+      return { valid: true, source: 'cookie' };
+    }
+  }
+  return { valid: false, source: 'none' };
 }
 
 function isSafeCsrfRequest(c: {
@@ -348,13 +359,14 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
   // 健康检查（公开）
   api.get('/health', (c) => c.json({ ok: true, timestamp: new Date().toISOString() }));
 
-  // 0. 门禁认证接口（公开，禁用缓存避免返回过期登录态）
+  // 0. 门禁认证接口（公开，禁用任何浏览器/代理缓存避免返回过期登录态）
   api.get('/auth/status', (c) => {
     const mode = authService.getMode();
-    const { token } = resolveRequestAuth(c);
-    const verified = authService.verifyToken(token);
-    const authenticated = mode !== 'unconfigured' && verified.valid;
-    c.header('Cache-Control', 'no-store');
+    const resolved = resolveVerifiedAuth(c, authService);
+    const authenticated = mode !== 'unconfigured' && resolved.valid;
+    c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+    c.header('Pragma', 'no-cache');
+    c.header('Vary', 'Cookie, Authorization');
     if (authenticated && canDetermineScheme(c)) {
       // 滑动续期：每次打开应用自动刷新 30 天持久会话 Cookie（含 Expires），避免旧 Cookie 过期或被移动端清理
       const refreshedToken = authService.issueToken();
@@ -373,7 +385,8 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
   api.post('/auth/setup', async (c) => {
     const body = authSetupSchema.parse(await c.req.json());
     const result = authService.setupInitialPassword(body.password);
-    c.header('Cache-Control', 'no-store');
+    c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+    c.header('Pragma', 'no-cache');
     c.header(
       'Set-Cookie',
       buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
@@ -385,7 +398,8 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     const body = authLoginSchema.parse(await c.req.json());
     const clientKey = getClientRateLimitKey(c);
     const result = authService.login(body.password, clientKey);
-    c.header('Cache-Control', 'no-store');
+    c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+    c.header('Pragma', 'no-cache');
     c.header(
       'Set-Cookie',
       buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
@@ -395,9 +409,8 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
 
   // 强制全站 API 鉴权中间件：支持 Bearer 令牌或 HttpOnly 持久会话 Cookie（Cookie 写操作强制 CSRF 校验）
   api.use('*', async (c, next) => {
-    const { token, source } = resolveRequestAuth(c);
-    const verified = authService.verifyToken(token);
-    if (!verified.valid) {
+    const resolved = resolveVerifiedAuth(c, authService);
+    if (!resolved.valid) {
       return c.json(
         {
           error: '请先输入访问密码解锁系统',
@@ -408,7 +421,7 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     }
     const method = c.req.method.toUpperCase();
     const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
-    if (source === 'cookie' && isMutating && !isSafeCsrfRequest(c)) {
+    if (resolved.source === 'cookie' && isMutating && !isSafeCsrfRequest(c)) {
       return c.json(
         {
           error: '请求来源校验未通过，请刷新页面后重试',
@@ -422,13 +435,16 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
 
   api.post('/auth/logout', (c) => {
     const bearer = extractBearerToken(c.req.header('authorization'));
-    const cookieToken = extractCookieToken(c.req.header('cookie'), SESSION_COOKIE_NAME);
+    const cookieTokens = extractCookieTokens(c.req.header('cookie'), SESSION_COOKIE_NAME);
     authService.revokeToken(bearer);
-    if (cookieToken && cookieToken !== bearer) {
-      authService.revokeToken(cookieToken);
+    for (const cookieToken of cookieTokens) {
+      if (cookieToken !== bearer) {
+        authService.revokeToken(cookieToken);
+      }
     }
     const secure = isSecureRequest(c);
-    c.header('Cache-Control', 'no-store');
+    c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+    c.header('Pragma', 'no-cache');
     if (secure) {
       c.header('Set-Cookie', buildClearSessionCookie(true, false), { append: true });
       c.header('Set-Cookie', buildClearSessionCookie(true, true), { append: true });
@@ -441,7 +457,8 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
   api.post('/auth/change-password', async (c) => {
     const body = authChangePasswordSchema.parse(await c.req.json());
     const result = authService.changePassword(body.currentPassword, body.newPassword);
-    c.header('Cache-Control', 'no-store');
+    c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+    c.header('Pragma', 'no-cache');
     c.header(
       'Set-Cookie',
       buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)

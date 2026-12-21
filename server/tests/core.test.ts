@@ -362,6 +362,17 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     assert.ok(refreshedCookie.includes('simplestock_session='));
     assert.ok(refreshedCookie.includes('Expires='));
 
+    // 当浏览器残留同名旧 Cookie 且排在前面时，仍应命中后续有效的会话 Cookie
+    const dupCookieStatus = await api.request('/auth/status', {
+      headers: {
+        Cookie: `simplestock_session=stale.invalid; ${cookiePair}`,
+        Referer: 'http://localhost:3000/',
+      },
+    });
+    assert.equal(dupCookieStatus.status, 200);
+    const dupJson = (await dupCookieStatus.json()) as { authenticated: boolean };
+    assert.equal(dupJson.authenticated, true);
+
     // 仅带 Cookie 进行写操作但缺少 X-Requested-With / Origin -> 403 CSRF_REJECTED
     const csrfBlocked = await api.request('/settings', {
       method: 'PUT',

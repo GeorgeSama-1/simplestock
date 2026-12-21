@@ -54,15 +54,10 @@ export default defineConfig({
         ],
       },
       workbox: {
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
         navigateFallback: base + 'index.html',
         navigateFallbackDenylist: [new RegExp('^' + base + 'api(?:[/?]|$)')],
-        runtimeCaching: [
-          {
-            urlPattern: new RegExp('^https?://[^/]+' + base + 'api/'),
-            handler: 'NetworkOnly',
-          },
-        ],
       },
       devOptions: {
         enabled: true,

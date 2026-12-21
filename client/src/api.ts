@@ -149,7 +149,7 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
 
 export const api = {
   // Auth
-  getAuthStatus: () => request<AuthStatus>('/api/auth/status', { cache: 'no-store' }),
+  getAuthStatus: () => request<AuthStatus>(`/api/auth/status?_t=${Date.now()}`, { cache: 'no-store' }),
   setupAuthPassword: (password: string) =>
     request<{ ok: boolean; token: string; mode: AuthMode }>('/api/auth/setup', {
       method: 'POST',
