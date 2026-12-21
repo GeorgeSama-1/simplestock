@@ -380,8 +380,45 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     });
     assert.equal(csrfAllowed.status, 200);
 
+    // 模拟服务器重启 / 容器冷启动（重新创建 createApiApp 实例）后，持久 Cookie 依然保持有效
+    const restartedApi = createApiApp(dbManager);
+    const afterRestartStatus = await restartedApi.request('/auth/status', {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(afterRestartStatus.status, 200);
+    const restartedJson = (await afterRestartStatus.json()) as { authenticated: boolean };
+    assert.equal(restartedJson.authenticated, true);
+
+    // 验证 HTTPS 跨站 iframe 下发 SameSite=None; Partitioned，独立 HTTPS 访问下发 SameSite=Lax
+    const iframeLogin = await restartedApi.request('/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://example.com',
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: JSON.stringify({ password: 'test-pass-1234' }),
+    });
+    const iframeCookie = iframeLogin.headers.get('set-cookie') || '';
+    assert.ok(iframeCookie.includes('Secure'));
+    assert.ok(iframeCookie.includes('SameSite=None'));
+    assert.ok(iframeCookie.includes('Partitioned'));
+
+    const pwaLogin = await restartedApi.request('/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://example.com',
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: JSON.stringify({ password: 'test-pass-1234' }),
+    });
+    const pwaCookie = pwaLogin.headers.get('set-cookie') || '';
+    assert.ok(pwaCookie.includes('Secure'));
+    assert.ok(pwaCookie.includes('SameSite=Lax'));
+
     // 退出登录应吊销会话并清除 Cookie
-    const logoutRes = await api.request('/auth/logout', {
+    const logoutRes = await restartedApi.request('/auth/logout', {
       method: 'POST',
       headers: {
         Cookie: cookiePair,
@@ -392,7 +429,7 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     assert.ok((logoutRes.headers.get('set-cookie') || '').includes('Max-Age=0'));
 
     // 退出后原 Cookie 立即失效
-    const afterLogout = await api.request('/dashboard', {
+    const afterLogout = await restartedApi.request('/dashboard', {
       headers: { Cookie: cookiePair },
     });
     assert.equal(afterLogout.status, 401);

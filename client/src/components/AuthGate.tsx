@@ -152,7 +152,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ mode, onAuthenticated }) => 
               ) : mode === 'env' ? (
                 <>当前由服务器环境变量统一控制访问密码</>
               ) : (
-                <>进入工作台后，可在「设置备份」中修改访问密码</>
+                <>进入工作台后，可在「设置」中修改访问密码</>
               )}
             </div>
           </form>

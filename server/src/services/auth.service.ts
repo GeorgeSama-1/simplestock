@@ -57,16 +57,19 @@ function verifyPasswordConstantTime(password: string, expected: string): boolean
 }
 
 export class AuthService {
-  private readonly signingKey: Buffer;
-  private tokenVersion = 1;
   private readonly revokedJtis = new Map<string, number>();
   private readonly loginFailures = new Map<string, RateLimitBucket>();
 
-  constructor(private readonly settingsRepo: SettingsRepository) {
+  constructor(private readonly settingsRepo: SettingsRepository) {}
+
+  private getSigningKey(): Buffer {
     const envSecret = process.env.AUTH_SESSION_SECRET?.trim();
-    this.signingKey = envSecret
-      ? crypto.createHash('sha256').update(envSecret, 'utf8').digest()
-      : crypto.randomBytes(32);
+    const rawSecret = envSecret || this.settingsRepo.getOrCreateAuthSigningSecret();
+    return crypto.createHash('sha256').update(rawSecret, 'utf8').digest();
+  }
+
+  private getTokenVersion(): number {
+    return this.settingsRepo.getAuthTokenVersion();
   }
 
   private getEnvPassword(): string | null {
@@ -86,10 +89,10 @@ export class AuthService {
       jti: crypto.randomUUID(),
       iat: now,
       exp: now + TOKEN_TTL_SECONDS,
-      ver: this.tokenVersion,
+      ver: this.getTokenVersion(),
     };
     const payloadB64 = base64UrlEncode(JSON.stringify(payload));
-    const sig = crypto.createHmac('sha256', this.signingKey).update(payloadB64).digest();
+    const sig = crypto.createHmac('sha256', this.getSigningKey()).update(payloadB64).digest();
     return `${payloadB64}.${base64UrlEncode(sig)}`;
   }
 
@@ -104,7 +107,7 @@ export class AuthService {
     const providedSig = base64UrlDecode(sigB64);
     if (!providedSig) return { valid: false };
 
-    const expectedSig = crypto.createHmac('sha256', this.signingKey).update(payloadB64).digest();
+    const expectedSig = crypto.createHmac('sha256', this.getSigningKey()).update(payloadB64).digest();
     if (
       providedSig.length !== expectedSig.length ||
       !crypto.timingSafeEqual(providedSig, expectedSig)
@@ -126,7 +129,7 @@ export class AuthService {
         return { valid: false };
       }
       if (payload.exp <= now) return { valid: false };
-      if (payload.ver !== this.tokenVersion) return { valid: false };
+      if (payload.ver !== this.getTokenVersion()) return { valid: false };
       if (this.revokedJtis.has(payload.jti)) return { valid: false };
       return { valid: true, jti: payload.jti, exp: payload.exp };
     } catch {
@@ -253,7 +256,7 @@ export class AuthService {
 
     const newHash = hashPasswordScrypt(newPassword);
     this.settingsRepo.setAuthPasswordHash(newHash);
-    this.tokenVersion += 1;
+    this.settingsRepo.bumpAuthTokenVersion();
     this.revokedJtis.clear();
 
     return { token: this.issueToken(), mode: 'db' };

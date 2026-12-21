@@ -185,20 +185,41 @@ function isSecureRequest(c: {
 }): boolean {
   const forwardedProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
   if (forwardedProto === 'https') return true;
-  if (forwardedProto === 'http') return false;
-  return c.req.url.startsWith('https://');
+  if (c.req.url.startsWith('https://')) return true;
+  const origin = c.req.header('origin')?.trim().toLowerCase() || '';
+  if (origin.startsWith('https://')) return true;
+  const referer = c.req.header('referer')?.trim().toLowerCase() || '';
+  if (referer.startsWith('https://')) return true;
+  return false;
 }
 
-function buildSessionCookie(token: string, secure: boolean, maxAgeSeconds: number): string {
+function isCrossSiteRequest(c: {
+  req: { header: (name: string) => string | undefined };
+}): boolean {
+  return c.req.header('sec-fetch-site')?.trim().toLowerCase() === 'cross-site';
+}
+
+function buildSessionCookie(
+  token: string,
+  secure: boolean,
+  crossSite: boolean,
+  maxAgeSeconds: number
+): string {
+  // 跨站 iframe（如预览窗口）必须使用 SameSite=None; Partitioned；
+  // 独立手机 App / 直接访问的 HTTPS 站点使用 SameSite=Lax，避免被 iOS Safari 等浏览器按跨站 Cookie 清理
   const attrs = secure
-    ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSeconds}`
+    ? crossSite
+      ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSeconds}`
+      : `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`
     : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; ${attrs}`;
 }
 
-function buildClearSessionCookie(secure: boolean): string {
+function buildClearSessionCookie(secure: boolean, crossSite: boolean): string {
   const attrs = secure
-    ? 'HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0'
+    ? crossSite
+      ? 'HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0'
+      : 'HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'
     : 'HttpOnly; SameSite=Lax; Path=/; Max-Age=0';
   return `${SESSION_COOKIE_NAME}=; ${attrs}`;
 }
@@ -309,11 +330,12 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
   // 健康检查（公开）
   api.get('/health', (c) => c.json({ ok: true, timestamp: new Date().toISOString() }));
 
-  // 0. 门禁认证接口（公开）
+  // 0. 门禁认证接口（公开，禁用缓存避免返回过期登录态）
   api.get('/auth/status', (c) => {
     const mode = authService.getMode();
     const { token } = resolveRequestAuth(c);
     const verified = authService.verifyToken(token);
+    c.header('Cache-Control', 'no-store');
     return c.json({
       mode,
       configured: mode !== 'unconfigured',
@@ -324,7 +346,11 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
   api.post('/auth/setup', async (c) => {
     const body = authSetupSchema.parse(await c.req.json());
     const result = authService.setupInitialPassword(body.password);
-    c.header('Set-Cookie', buildSessionCookie(result.token, isSecureRequest(c), TOKEN_TTL_SECONDS));
+    c.header('Cache-Control', 'no-store');
+    c.header(
+      'Set-Cookie',
+      buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
+    );
     return c.json({ ok: true, token: result.token, mode: result.mode }, 201);
   });
 
@@ -332,7 +358,11 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     const body = authLoginSchema.parse(await c.req.json());
     const clientKey = getClientRateLimitKey(c);
     const result = authService.login(body.password, clientKey);
-    c.header('Set-Cookie', buildSessionCookie(result.token, isSecureRequest(c), TOKEN_TTL_SECONDS));
+    c.header('Cache-Control', 'no-store');
+    c.header(
+      'Set-Cookie',
+      buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
+    );
     return c.json({ ok: true, token: result.token, mode: result.mode });
   });
 
@@ -370,14 +400,20 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     if (cookieToken && cookieToken !== bearer) {
       authService.revokeToken(cookieToken);
     }
-    c.header('Set-Cookie', buildClearSessionCookie(isSecureRequest(c)));
+    const secure = isSecureRequest(c);
+    c.header('Cache-Control', 'no-store');
+    c.header('Set-Cookie', buildClearSessionCookie(secure, isCrossSiteRequest(c)));
     return c.json({ ok: true });
   });
 
   api.post('/auth/change-password', async (c) => {
     const body = authChangePasswordSchema.parse(await c.req.json());
     const result = authService.changePassword(body.currentPassword, body.newPassword);
-    c.header('Set-Cookie', buildSessionCookie(result.token, isSecureRequest(c), TOKEN_TTL_SECONDS));
+    c.header('Cache-Control', 'no-store');
+    c.header(
+      'Set-Cookie',
+      buildSessionCookie(result.token, isSecureRequest(c), isCrossSiteRequest(c), TOKEN_TTL_SECONDS)
+    );
     return c.json({ ok: true, token: result.token, mode: result.mode });
   });
 

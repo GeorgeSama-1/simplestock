@@ -51,7 +51,7 @@ const NAV_ITEMS: Array<{
   { id: 'inventory', label: '货品库存', shortLabel: '货品', icon: Boxes },
   { id: 'orders-partners', label: '单据账本', shortLabel: '账本', icon: ClipboardList },
   { id: 'ledger', label: '变动明细', shortLabel: '明细', icon: History },
-  { id: 'settings', label: '设置备份', shortLabel: '设置', icon: Settings },
+  { id: 'settings', label: '设置', shortLabel: '设置', icon: Settings },
 ];
 
 const MOBILE_PRIMARY_TABS: NavTab[] = ['dashboard', 'quick-order', 'inventory', 'orders-partners'];

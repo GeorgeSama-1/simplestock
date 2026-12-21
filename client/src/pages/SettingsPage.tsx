@@ -52,6 +52,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onSettingsUpdated,
   onDatabaseRestored,
 }) => {
+  const [activeSection, setActiveSection] = useState<'shop' | 'backup' | 'security'>('shop');
+
   // 基础设置（支持修改后失焦/回车自动保存，像原生 App 设置页一样免点保存按钮）
   const [shopName, setShopName] = useState('');
   const [shopPhone, setShopPhone] = useState('');
@@ -332,21 +334,56 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   return (
-    <div className="space-y-5 sm:space-y-6 max-w-5xl">
-      <div>
-        <div className="flex flex-wrap items-start justify-between gap-x-2">
-          <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#1F2329]">
-            设置与备份
-          </h1>
-          <InstallApp />
+    <div className="space-y-5 max-w-4xl">
+      <div className="space-y-3.5">
+        <div>
+          <div className="flex flex-wrap items-start justify-between gap-x-2">
+            <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#1F2329]">
+              设置
+            </h1>
+            <InstallApp />
+          </div>
+          <p className="text-xs text-slate-500 mt-0.5">
+            管理店铺信息、数据备份与安全设置
+          </p>
         </div>
-        <p className="text-xs text-slate-500 mt-0.5">
-          管理小票抬头、存放库区、表格批量导入和整店数据备份
-        </p>
+
+        {/* 3 栏轻量分段切换：店铺设置 / 数据备份 / 安全与账号 */}
+        <div className="segmented-track grid grid-cols-3 w-full sm:w-auto sm:inline-flex text-xs">
+          {(
+            [
+              { id: 'shop', label: '店铺设置', icon: Store },
+              { id: 'backup', label: '数据备份', icon: Database },
+              { id: 'security', label: '安全与账号', icon: ShieldCheck },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeSection === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveSection(tab.id)}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-[9px] px-3 sm:px-4 py-1.5 font-medium transition-all whitespace-nowrap cursor-pointer ${
+                  active ? 'segmented-btn-active' : 'segmented-btn-idle'
+                }`}
+              >
+                <Icon
+                  className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-[#D9463B]' : 'text-slate-400'}`}
+                  strokeWidth={2}
+                />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* 1. 单据抬头与基础设置（原生 App 自动保存，无需反复点击保存按钮） */}
-      <section className="surface-card overflow-hidden">
+      {/* 标签 1：店铺设置（抬头信息 + 存放库区） */}
+      {activeSection === 'shop' && (
+        <div key="shop" className="space-y-5 animate-page-enter">
+          {/* 1. 单据抬头与基础设置（原生 App 自动保存，无需反复点击保存按钮） */}
+          <section className="surface-card overflow-hidden">
         <div className="surface-header px-4 sm:px-5 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Store className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
@@ -498,9 +535,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         </div>
       </section>
+        </div>
+      )}
 
-      {/* 3. Excel 批量导入导出 */}
-      <section className="surface-card overflow-hidden">
+      {/* 标签 2：数据备份（一键备份与恢复 + Excel 导入导出） */}
+      {activeSection === 'backup' && (
+        <div key="backup" className="space-y-5 animate-page-enter">
+          {/* Excel 批量导入导出 */}
+          <section className="surface-card overflow-hidden">
         <div className="surface-header px-4 sm:px-5 py-3 flex items-center gap-2">
           <FileSpreadsheet className="h-4 w-4 text-slate-500" />
           <h2 className="text-sm font-semibold text-[#111318]">Excel 批量导入与库存导出</h2>
@@ -731,9 +773,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           )}
         </div>
       </section>
+        </div>
+      )}
 
-      {/* 5. 访问密码门禁 */}
-      <section className="surface-card overflow-hidden">
+      {/* 标签 3：安全与账号（访问密码） */}
+      {activeSection === 'security' && (
+        <div key="security" className="space-y-5 animate-page-enter">
+          <section className="surface-card overflow-hidden">
         <div className="surface-header px-4 sm:px-5 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-slate-500 shrink-0" />
@@ -830,6 +876,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           )}
         </div>
       </section>
+        </div>
+      )}
     </div>
   );
 };

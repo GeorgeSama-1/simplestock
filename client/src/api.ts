@@ -63,7 +63,7 @@ const apiPrefix = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiPrefix + url, {
-    credentials: 'same-origin',
+    credentials: 'include',
     ...init,
     headers: buildAuthHeaders(init?.headers, init?.body instanceof FormData),
   });
@@ -101,7 +101,7 @@ function extractDownloadFilename(disposition: string | null, fallback: string): 
 
 async function downloadFile(url: string, fallbackFilename: string): Promise<void> {
   const res = await fetch(apiPrefix + url, {
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: buildAuthHeaders(undefined, true),
   });
 
@@ -148,7 +148,7 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
 
 export const api = {
   // Auth
-  getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
+  getAuthStatus: () => request<AuthStatus>('/api/auth/status', { cache: 'no-store' }),
   setupAuthPassword: (password: string) =>
     request<{ ok: boolean; token: string; mode: AuthMode }>('/api/auth/setup', {
       method: 'POST',

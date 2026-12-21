@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { DatabaseManager } from '../db/database.ts';
 import type { AppSettings } from './types.ts';
 
@@ -96,6 +97,58 @@ export class SettingsRepository {
           value = excluded.value,
           updated_at = datetime('now', 'localtime')
       `).run('auth_password_hash', hash);
+    });
+  }
+
+  getOrCreateAuthSigningSecret(): string {
+    const db = this.dbManager.getConnection();
+    const existing = db
+      .prepare('SELECT value FROM app_settings WHERE key = ?')
+      .get('auth_signing_secret') as { value: string } | undefined;
+    if (existing?.value?.trim()) {
+      return existing.value.trim();
+    }
+
+    return this.dbManager.runInTransaction(() => {
+      const conn = this.dbManager.getConnection();
+      const again = conn
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('auth_signing_secret') as { value: string } | undefined;
+      if (again?.value?.trim()) {
+        return again.value.trim();
+      }
+      const generated = crypto.randomBytes(32).toString('hex');
+      conn
+        .prepare(
+          `INSERT INTO app_settings (key, value, updated_at)
+           VALUES ('auth_signing_secret', ?, datetime('now', 'localtime'))`
+        )
+        .run(generated);
+      return generated;
+    });
+  }
+
+  getAuthTokenVersion(): number {
+    const db = this.dbManager.getConnection();
+    const row = db
+      .prepare('SELECT value FROM app_settings WHERE key = ?')
+      .get('auth_token_version') as { value: string } | undefined;
+    const parsed = row?.value ? Number.parseInt(row.value, 10) : 1;
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+  }
+
+  bumpAuthTokenVersion(): number {
+    return this.dbManager.runInTransaction(() => {
+      const nextVersion = this.getAuthTokenVersion() + 1;
+      const db = this.dbManager.getConnection();
+      db.prepare(`
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES ('auth_token_version', ?, datetime('now', 'localtime'))
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = datetime('now', 'localtime')
+      `).run(String(nextVersion));
+      return nextVersion;
     });
   }
 }
