@@ -332,4 +332,69 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     assert.equal(reloaded.current_qty, 25);
     assert.equal(reloaded.cost_price, 88);
   });
+
+  it('持久 HttpOnly 会话 Cookie 支持刷新免重登、写操作 CSRF 防护与退出吊销', async () => {
+    const api = createApiApp(dbManager);
+
+    // 使用前面已初始化好的密码登录
+    const loginRes = await api.request('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'test-pass-1234' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const setCookie = loginRes.headers.get('set-cookie') || '';
+    assert.ok(setCookie.includes('simplestock_session='));
+    assert.ok(setCookie.includes('HttpOnly'));
+
+    const cookiePair = setCookie.split(';')[0]!;
+
+    // 仅带 Cookie 访问 /auth/status 应返回 authenticated: true
+    const statusRes = await api.request('/auth/status', {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as { authenticated: boolean };
+    assert.equal(statusJson.authenticated, true);
+
+    // 仅带 Cookie 进行写操作但缺少 X-Requested-With / Origin -> 403 CSRF_REJECTED
+    const csrfBlocked = await api.request('/settings', {
+      method: 'PUT',
+      headers: {
+        Cookie: cookiePair,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ shop_name: '跨站伪造测试' }),
+    });
+    assert.equal(csrfBlocked.status, 403);
+
+    // 带 Cookie 且携带 X-Requested-With: fetch -> 写操作放行
+    const csrfAllowed = await api.request('/settings', {
+      method: 'PUT',
+      headers: {
+        Cookie: cookiePair,
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'fetch',
+      },
+      body: JSON.stringify({ shop_name: '极简测试商行' }),
+    });
+    assert.equal(csrfAllowed.status, 200);
+
+    // 退出登录应吊销会话并清除 Cookie
+    const logoutRes = await api.request('/auth/logout', {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        'X-Requested-With': 'fetch',
+      },
+    });
+    assert.equal(logoutRes.status, 200);
+    assert.ok((logoutRes.headers.get('set-cookie') || '').includes('Max-Age=0'));
+
+    // 退出后原 Cookie 立即失效
+    const afterLogout = await api.request('/dashboard', {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(afterLogout.status, 401);
+  });
 });

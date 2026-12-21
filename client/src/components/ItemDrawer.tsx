@@ -40,6 +40,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
   const [item, setItem] = useState<Item | null>(null);
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [loading, setLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState<'stock' | 'edit' | 'history'>('stock');
 
   // 编辑表单
   const [name, setName] = useState('');
@@ -101,6 +102,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
 
   useEffect(() => {
     if (itemId !== null) {
+      setActiveTab('stock');
       setQuickMode(null);
       setConfirmArchive(false);
       void loadDetail(itemId);
@@ -268,6 +270,32 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
           </button>
         </div>
 
+        {/* 3 栏轻量分段切换：库存变动 / 编辑资料 / 历史流水 */}
+        {item && (
+          <div className="px-4 sm:px-5 pt-3 pb-2 bg-white border-b border-[#F1F2F6] shrink-0">
+            <div className="segmented-track grid grid-cols-3 text-xs">
+              {(
+                [
+                  { id: 'stock', label: '库存变动' },
+                  { id: 'edit', label: '编辑资料' },
+                  { id: 'history', label: `历史流水 (${movements.length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`rounded-[9px] py-1.5 font-medium transition-all whitespace-nowrap cursor-pointer ${
+                    activeTab === tab.id ? 'segmented-btn-active' : 'segmented-btn-idle'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-5">
           {loading && !item ? (
             <div className="py-12 text-center text-xs text-slate-400">加载商品档案...</div>
@@ -285,8 +313,11 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                 </div>
               )}
 
-              {/* 核心指标条 */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-xl bg-[#F6F7F9] ring-1 ring-inset ring-slate-900/6 p-3.5">
+              {/* Tab 1: 库存变动（核心指标 + 快捷出/入/盘点 + 最近 3 条动态） */}
+              {activeTab === 'stock' && (
+                <>
+                  {/* 核心指标条 */}
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-xl bg-[#F6F7F9] ring-1 ring-inset ring-slate-900/6 p-3.5">
                 <div>
                   <div className="text-[11px] text-slate-500">当前库存</div>
                   <div className="mt-1 font-mono tabular-nums text-base font-semibold text-[#111318]">
@@ -451,11 +482,62 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                     </div>
                   </form>
                 )}
-              </div>
 
-              {/* 编辑商品表单 */}
-              <form onSubmit={handleSave} className="space-y-3 border-t border-[#ECEEF2] pt-4">
-                <div className="text-xs font-semibold text-[#111318]">商品档案编辑</div>
+                {movements.length > 0 && (
+                  <div className="pt-2 border-t border-[#F1F2F6] space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-500">最近 3 笔变动</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('history')}
+                        className="text-[#D9463B] hover:underline font-medium cursor-pointer"
+                      >
+                        查看全部 {movements.length} 条
+                      </button>
+                    </div>
+                    <div className="divide-y divide-[#F1F2F6] rounded-xl border border-[#ECEEF2] bg-white">
+                      {movements.slice(0, 3).map((m) => (
+                        <div
+                          key={m.id}
+                          className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <OrderTypeBadge type={m.move_type} />
+                            <span className="font-mono text-[11px] text-slate-400 truncate">
+                              {formatDateTime(m.created_at)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2.5 font-mono tabular-nums shrink-0">
+                            <span
+                              className={`font-semibold ${
+                                m.qty_change > 0
+                                  ? 'text-emerald-700'
+                                  : m.qty_change < 0
+                                  ? 'text-rose-600'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {m.qty_change > 0
+                                ? `+${formatNumber(m.qty_change)}`
+                                : formatNumber(m.qty_change)}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              余 {formatNumber(m.balance_after)}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+                </>
+              )}
+
+              {/* Tab 2: 编辑资料 */}
+              {activeTab === 'edit' && (
+              <form onSubmit={handleSave} className="space-y-3.5">
+                <div className="text-xs font-semibold text-[#111318]">货品基础信息</div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div className="sm:col-span-2">
@@ -673,11 +755,13 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                   </button>
                 </div>
               </form>
+              )}
 
-              {/* 最近流水记录 */}
-              <div className="border-t border-[#ECEEF2] pt-4">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-[#111318]">最近库存流水</h3>
+              {/* Tab 3: 历史流水记录 */}
+              {activeTab === 'history' && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-[#111318]">全部库存变动</h3>
                   <span className="text-[11px] text-slate-400">共 {movements.length} 条</span>
                 </div>
                 {movements.length === 0 ? (
@@ -729,6 +813,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                   </div>
                 )}
               </div>
+              )}
             </>
           ) : null}
         </div>

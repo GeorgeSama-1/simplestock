@@ -1,5 +1,5 @@
-import { ChevronDown, ChevronRight, X } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { Item, Location } from '../types';
 import { appToast } from './AppToast';
@@ -12,7 +12,7 @@ interface CreateItemModalProps {
   defaultCategory?: string;
   contextMode?: 'standalone' | 'ADJUST' | 'IN' | 'OUT' | 'TRANSFER';
   onClose: () => void;
-  onCreated: (item: Item) => void;
+  onCreated: (item: Item, options?: { keepOpen?: boolean }) => void;
 }
 
 export const CreateItemModal: React.FC<CreateItemModalProps> = ({
@@ -45,8 +45,12 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [sessionAddedCount, setSessionAddedCount] = useState(0);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
-  const hideInitialQty = contextMode === 'ADJUST' || contextMode === 'IN';
+  // 仅在进货入库模式下隐藏期初库存（进货数量应走采购单以核算应付账款）；盘点与建档可直接填当前实物库存
+  const hideInitialQty = contextMode === 'IN';
+  const supportsContinuousAdd = contextMode === 'ADJUST' || contextMode === 'standalone';
 
   useEffect(() => {
     if (open) {
@@ -66,6 +70,7 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
       setLocationId(locations[0] ? String(locations[0].id) : '');
       setNote('');
       setError('');
+      setSessionAddedCount(0);
     }
   }, [open, locations, initialName, defaultCategory]);
 
@@ -80,22 +85,23 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
 
   if (!open) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitItem = async (keepOpen: boolean) => {
     if (!name.trim()) {
       setError('请输入货品名称');
+      nameInputRef.current?.focus();
       return;
     }
     setSubmitting(true);
     setError('');
     try {
+      const parsedInitialQty = !hideInitialQty && Number(initialQty) > 0 ? Number(initialQty) : 0;
       const created = await api.createItem({
         sku_code: skuCode.trim() || undefined,
         name: name.trim(),
         unit: unit.trim() || '箱',
         sale_price: Number(salePrice) || 0,
         cost_price: Number(costPrice) || 0,
-        initial_qty: !hideInitialQty && Number(initialQty) > 0 ? Number(initialQty) : 0,
+        initial_qty: parsedInitialQty,
         category: category.trim(),
         spec: spec.trim(),
         sub_unit: subUnit.trim(),
@@ -105,20 +111,43 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
         location_id: locationId ? Number(locationId) : null,
         note: note.trim(),
       });
-      onCreated(created);
+      onCreated(created, { keepOpen });
       appToast.success(
-        contextMode === 'ADJUST'
+        contextMode === 'ADJUST' && parsedInitialQty > 0
+          ? `已盘点入库「${created.name}」${parsedInitialQty} ${created.unit}`
+          : contextMode === 'ADJUST'
           ? `已添加「${created.name}」并加入盘点`
           : contextMode === 'IN'
           ? `已添加「${created.name}」并加入进货单`
           : `已添加货品「${created.name}」`
       );
-      onClose();
+      if (keepOpen) {
+        setSessionAddedCount((c) => c + 1);
+        setName('');
+        setSpec('');
+        setSalePrice('');
+        setCostPrice('');
+        setInitialQty('');
+        setSkuCode('');
+        setSubUnit('');
+        setUnitRatio('1');
+        setWholesalePrice('');
+        setMinStock('');
+        setNote('');
+        setTimeout(() => nameInputRef.current?.focus(), 30);
+      } else {
+        onClose();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '新建货品失败');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitItem(false);
   };
 
   return (
@@ -136,12 +165,19 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
         </div>
         <div className="surface-header flex items-center justify-between px-5 py-3.5 sm:py-4 shrink-0">
           <div>
-            <h2 className="text-sm font-semibold text-[#1F2329]">
-              {contextMode === 'ADJUST' ? '添加盘点货品 / 品类' : '添加新货品'}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-[#1F2329]">
+                {contextMode === 'ADJUST' ? '添加盘点货品 / 品类' : '添加新货品'}
+              </h2>
+              {sessionAddedCount > 0 && (
+                <span className="rounded-full bg-[#FFF2F0] px-2 py-0.5 text-[11px] font-medium text-[#D9463B]">
+                  本次已连录 {sessionAddedCount} 种
+                </span>
+              )}
+            </div>
             <p className="mt-0.5 text-xs text-slate-400">
               {contextMode === 'ADJUST'
-                ? '填好名称、品类与单位即可，保存后自动加入当前盘点清单'
+                ? '填好名称、品类与实物库存即可，支持连续添加多种货品'
                 : contextMode === 'IN'
                 ? '填好名称、品类与单位即可，保存后自动加入当前进货单'
                 : '只需填写品名、品类、单位与价格即可快速保存，编码自动生成'}
@@ -169,6 +205,7 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
                 货品名称 <span className="text-rose-500">*</span>
               </label>
               <input
+                ref={nameInputRef}
                 type="text"
                 autoFocus
                 required
@@ -260,7 +297,7 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
             {!hideInitialQty && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  期初库存（可选）
+                  {contextMode === 'ADJUST' ? '当前实物库存' : '期初库存（可选）'}
                 </label>
                 <input
                   type="number"
@@ -277,10 +314,10 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
 
           <p className="text-[11px] text-slate-400 -mt-1.5">
             {contextMode === 'ADJUST'
-              ? '保存后会自动加入当前盘点清单，直接在清单里填写实物数量并提交盘点即可。'
+              ? '填了「当前实物库存」将直接完成盘点建库；留空为 0 则加入下方盘点清单。点「保存并继续添加」可保留品类连录下一件。'
               : contextMode === 'IN'
               ? '保存后会自动加入当前进货单，直接在单据里填写本次进货数量即可。'
-              : '填写「期初库存」会自动记为「期初盘点」流水并初始化库存，不计入采购入库与应付账款。'}
+              : '填写「期初库存」会自动记为「期初盘点」并初始化库存，不会计入采购应付账款。'}
           </p>
 
           {/* 渐进式披露：更多选项 */}
@@ -392,14 +429,25 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-[#F1F2F6] pt-4">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#F1F2F6] pt-4">
             <button
               type="button"
               onClick={onClose}
               className="btn-secondary rounded-xl px-4 py-2 text-xs cursor-pointer"
             >
-              取消
+              {sessionAddedCount > 0 ? '完成' : '取消'}
             </button>
+            {supportsContinuousAdd && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void submitItem(true)}
+                className="btn-secondary inline-flex items-center gap-1 rounded-xl px-4 py-2 text-xs font-medium text-[#D9463B] disabled:opacity-50 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>保存并继续添加</span>
+              </button>
+            )}
             <button
               type="submit"
               disabled={submitting}
@@ -408,7 +456,9 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
               {submitting
                 ? '保存中...'
                 : contextMode === 'ADJUST'
-                ? '保存并加入盘点'
+                ? Number(initialQty) > 0
+                  ? '保存并完成'
+                  : '保存并加入盘点'
                 : contextMode === 'IN'
                 ? '保存并加入进货单'
                 : '保存货品'}

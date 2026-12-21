@@ -33,7 +33,9 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 }
 
 function buildAuthHeaders(extra?: HeadersInit, skipJsonContentType = false): Record<string, string> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'fetch',
+  };
   if (!skipJsonContentType) {
     headers['Content-Type'] = 'application/json';
   }
@@ -61,6 +63,7 @@ const apiPrefix = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiPrefix + url, {
+    credentials: 'same-origin',
     ...init,
     headers: buildAuthHeaders(init?.headers, init?.body instanceof FormData),
   });
@@ -98,6 +101,7 @@ function extractDownloadFilename(disposition: string | null, fallback: string): 
 
 async function downloadFile(url: string, fallbackFilename: string): Promise<void> {
   const res = await fetch(apiPrefix + url, {
+    credentials: 'same-origin',
     headers: buildAuthHeaders(undefined, true),
   });
 

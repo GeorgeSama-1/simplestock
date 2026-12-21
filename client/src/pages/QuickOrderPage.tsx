@@ -8,11 +8,13 @@ import {
   Plus,
   Printer,
   Search,
+  ShoppingBag,
   SlidersHorizontal,
   Trash2,
   User,
   UserPlus,
   Wallet,
+  X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
@@ -86,6 +88,9 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
   const [createItemOpen, setCreateItemOpen] = useState(false);
   const [createItemPrefill, setCreateItemPrefill] = useState('');
 
+  // 移动端原生购物车底部抽屉（< lg 屏幕下避免重复结账按钮与挤压常用货品）
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+
   // 提交状态与结果轻提示
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -94,6 +99,28 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
+
+  // 单库区店铺自动隐藏移库，如果当前处于移库模式则回退到卖货
+  useEffect(() => {
+    if (locations.length === 1 && mode === 'TRANSFER') {
+      setMode('OUT');
+    }
+  }, [locations.length, mode]);
+
+  useEffect(() => {
+    if (lines.length === 0) {
+      setMobileCartOpen(false);
+    }
+  }, [lines.length]);
+
+  useEffect(() => {
+    if (!mobileCartOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileCartOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileCartOpen]);
 
   const loadReferenceData = useCallback(async () => {
     try {
@@ -235,15 +262,19 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     setCreateItemOpen(true);
   };
 
-  const handleItemCreatedInline = (created: Item) => {
-    // 立即同步分类、常用货品与搜索列表，并把新建货品直接加入当前盘点/开单清单
+  const handleItemCreatedInline = (created: Item, options?: { keepOpen?: boolean }) => {
+    // 立即同步分类、常用货品与搜索列表
     if (created.category && !categories.includes(created.category)) {
       setCategories((prev) => [...prev, created.category]);
     }
     setSearchResults((prev) => [created, ...prev.filter((x) => x.id !== created.id)].slice(0, 12));
     void loadReferenceData();
     void loadFrequent();
-    addItemToOrder(created, true);
+    // 若在盘点模式下已直接录入当前实物库存，后端已完成期初盘点，不再重复加入待提交清单
+    if (mode === 'ADJUST' && created.current_qty > 0) {
+      return;
+    }
+    addItemToOrder(created, !options?.keepOpen);
   };
 
   const handleSwitchPriceTier = (tier: 'sale' | 'wholesale') => {
@@ -483,6 +514,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
       });
 
       setLines([]);
+      setMobileCartOpen(false);
       setCustomTotal('');
       setPaidAmountInput('');
       setOrderNote('');
@@ -525,19 +557,490 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         : '记赊账（待付）'
       : `部分结清 ${formatMoney(effectivePaid)}`;
 
+  const showTransferTab = locations.length > 1;
+  const modeTabs = showTransferTab
+    ? ([
+        { key: 'OUT', shortLabel: '卖货', label: '卖货出库', icon: ArrowUpRight },
+        { key: 'IN', shortLabel: '进货', label: '进货入库', icon: ArrowDownLeft },
+        { key: 'ADJUST', shortLabel: '盘点', label: '库存盘点', icon: SlidersHorizontal },
+        { key: 'TRANSFER', shortLabel: '移库', label: '调拨移库', icon: ArrowLeftRight },
+      ] as const)
+    : ([
+        { key: 'OUT', shortLabel: '卖货', label: '卖货出库', icon: ArrowUpRight },
+        { key: 'IN', shortLabel: '进货', label: '进货入库', icon: ArrowDownLeft },
+        { key: 'ADJUST', shortLabel: '盘点', label: '库存盘点', icon: SlidersHorizontal },
+      ] as const);
+
+  const renderCartLines = () => (
+    <div className="divide-y divide-[#F1F2F6]">
+      {lines.map((line) => {
+        const qtyNum = Number(line.qty) || 0;
+        const priceNum = Number(line.unitPrice) || 0;
+        const subTotal = Math.round(qtyNum * priceNum * 100) / 100;
+        const adjustDiff = (Number(line.actualQty) || 0) - line.item.current_qty;
+        const overStock = mode === 'OUT' && qtyNum > line.item.current_qty;
+
+        return (
+          <div key={line.uid} className="p-4 sm:px-5 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[#1F2329] truncate">{line.item.name}</div>
+                <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
+                  {line.item.spec ? `${line.item.spec} · ` : ''}
+                  现有 {formatNumber(line.item.current_qty)} {line.item.unit}
+                  {overStock && (
+                    <span className="ml-2 text-rose-600 font-sans font-medium">库存不足</span>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => removeLine(line.uid)}
+                className="rounded-xl p-1.5 text-slate-300 hover:bg-rose-50 hover:text-rose-600 transition-colors cursor-pointer shrink-0"
+                title="移除这项"
+                aria-label="移除货品"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* 卖货 / 进货行：一键加减数量 + 可改单价 + 小计 */}
+            {(mode === 'IN' || mode === 'OUT') && (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="inline-flex items-center rounded-xl bg-[#F6F7FA] p-1">
+                  <button
+                    type="button"
+                    onClick={() => stepQty(line.uid, -1)}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-white hover:text-[#1F2329] transition-colors cursor-pointer"
+                    aria-label="减少数量"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <input
+                    ref={(el) => {
+                      qtyRefs.current[line.uid] = el;
+                    }}
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={line.qty}
+                    onChange={(e) => updateLine(line.uid, { qty: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const priceEl = priceRefs.current[line.uid];
+                        priceEl?.focus();
+                        priceEl?.select();
+                      }
+                    }}
+                    className={`w-14 bg-transparent text-center font-mono tabular-nums text-sm font-semibold focus:outline-none ${
+                      overStock ? 'text-rose-600' : 'text-[#1F2329]'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => stepQty(line.uid, 1)}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-white hover:text-[#1F2329] transition-colors cursor-pointer"
+                    aria-label="增加数量"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-3 ml-auto">
+                  <div className="flex items-center gap-1.5 text-xs text-slate-400">
+                    <span>{mode === 'IN' ? '进价' : '单价'}</span>
+                    <input
+                      ref={(el) => {
+                        priceRefs.current[line.uid] = el;
+                      }}
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={line.unitPrice}
+                      onChange={(e) => updateLine(line.uid, { unitPrice: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          focusSearchBox();
+                        }
+                      }}
+                      className="field-input w-22 px-2.5 py-1.5 text-right font-mono tabular-nums text-xs font-medium text-[#1F2329]"
+                    />
+                  </div>
+
+                  <div className="min-w-[72px] text-right font-mono tabular-nums text-sm font-semibold text-[#1F2329]">
+                    {formatMoney(subTotal)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 盘点行：实盘数量 + 盈亏差额 + 可选成本校准 */}
+            {mode === 'ADJUST' && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 items-end">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    实物盘点数量 ({line.item.unit})
+                  </label>
+                  <input
+                    ref={(el) => {
+                      qtyRefs.current[line.uid] = el;
+                    }}
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={line.actualQty}
+                    onChange={(e) => updateLine(line.uid, { actualQty: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        focusSearchBox();
+                      }
+                    }}
+                    className="field-input w-full px-3 py-2 text-right font-mono tabular-nums text-sm font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">单位成本（可选）</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={line.unitPrice}
+                    onChange={(e) => updateLine(line.uid, { unitPrice: e.target.value })}
+                    placeholder="保持原价"
+                    className="field-input w-full px-3 py-2 text-right font-mono tabular-nums text-xs"
+                  />
+                </div>
+
+                <div className="col-span-2 sm:col-span-1 text-right pb-2 font-mono tabular-nums text-xs font-semibold">
+                  <span
+                    className={
+                      adjustDiff > 0
+                        ? 'text-emerald-700'
+                        : adjustDiff < 0
+                        ? 'text-rose-600'
+                        : 'text-slate-400'
+                    }
+                  >
+                    {adjustDiff > 0
+                      ? `盘盈 +${formatNumber(adjustDiff)}`
+                      : adjustDiff < 0
+                      ? `盘亏 ${formatNumber(adjustDiff)}`
+                      : '数量一致'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* 移库行：目标库区 */}
+            {mode === 'TRANSFER' && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-500">调入库区</span>
+                <select
+                  value={line.targetLocationId}
+                  onChange={(e) => updateLine(line.uid, { targetLocationId: e.target.value })}
+                  className="field-input w-48 px-3 py-1.5 text-xs"
+                >
+                  <option value="">未分配库区</option>
+                  {locations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const renderCheckoutControls = (inSheet = false) => (
+    <div
+      className={`border-t border-[#F1F2F6] bg-[#FAFBFD]/90 p-4 sm:p-5 space-y-3.5 ${
+        inSheet ? '' : 'rounded-b-2xl'
+      }`}
+    >
+      {/* 两个轻量按需展开开关 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setShowPartnerNote((v) => !v)}
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+            showPartnerNote || selectedPartner || orderNote.trim()
+              ? 'bg-[#FFF2F0] text-[#C8382E]'
+              : 'bg-white text-slate-600 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_0_0_1px_rgba(15,23,42,0.06)] hover:text-[#1F2329]'
+          }`}
+        >
+          <User className="h-3.5 w-3.5" />
+          <span className="max-w-[140px] truncate">{partnerSummaryLabel}</span>
+          {orderNote.trim() && <span className="text-[11px] opacity-75">· 有备注</span>}
+          {showPartnerNote ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+        </button>
+
+        {(mode === 'IN' || mode === 'OUT') && (
+          <button
+            type="button"
+            onClick={() => setShowPaymentOptions((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+              showPaymentOptions || paymentMode !== 'PAID' || customTotal.trim() !== ''
+                ? 'bg-[#FFF2F0] text-[#C8382E]'
+                : 'bg-white text-slate-600 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_0_0_1px_rgba(15,23,42,0.06)] hover:text-[#1F2329]'
+            }`}
+          >
+            <Wallet className="h-3.5 w-3.5" />
+            <span>{paymentSummaryLabel}</span>
+            {showPaymentOptions ? (
+              <ChevronUp className="h-3 w-3" />
+            ) : (
+              <ChevronDown className="h-3 w-3" />
+            )}
+          </button>
+        )}
+      </div>
+
+      {/* 展开区 1：客户 / 供应商 + 备注 */}
+      {showPartnerNote && (
+        <div className="rounded-xl bg-white p-3.5 shadow-[0_1px_4px_rgba(15,23,42,0.04)] space-y-3 animate-fade-in">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {(mode === 'OUT' || mode === 'IN') && (
+              <div className="relative">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-medium text-slate-500">
+                    {mode === 'OUT' ? '客户（留空即散客）' : '供应商'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPartner((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D9463B] hover:underline cursor-pointer"
+                  >
+                    <UserPlus className="h-3 w-3" />
+                    新建
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={partnerQuery}
+                  onFocus={() => setPartnerDropdownOpen(true)}
+                  onBlur={() => setTimeout(() => setPartnerDropdownOpen(false), 160)}
+                  onChange={(e) => {
+                    setPartnerQuery(e.target.value);
+                    setSelectedPartner(null);
+                    setPartnerDropdownOpen(true);
+                  }}
+                  placeholder={mode === 'OUT' ? '搜客户名字或拼音...' : '搜供应商名字或拼音...'}
+                  className="field-input w-full px-3 py-1.5 text-xs"
+                />
+                {partnerDropdownOpen && filteredPartners.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-44 overflow-y-auto rounded-xl bg-white shadow-[0_12px_32px_-8px_rgba(15,23,42,0.16),0_0_0_1px_rgba(15,23,42,0.06)] divide-y divide-[#F1F2F6]">
+                    {filteredPartners.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setSelectedPartner(p);
+                          setPartnerQuery(p.name);
+                          setPartnerDropdownOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-[#FAFBFD] cursor-pointer"
+                      >
+                        <span className="font-medium text-[#1F2329]">{p.name}</span>
+                        <span className="text-slate-400 font-mono">{p.phone || ''}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className={mode === 'ADJUST' || mode === 'TRANSFER' ? 'sm:col-span-2' : ''}>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                {mode === 'ADJUST' ? '盘点说明' : '单据备注'}
+              </label>
+              <input
+                type="text"
+                value={orderNote}
+                onChange={(e) => setOrderNote(e.target.value)}
+                placeholder={
+                  mode === 'ADJUST'
+                    ? '例如：首次启用期初盘点 / 月末核对'
+                    : '选填，如送货地址或特殊说明'
+                }
+                className="field-input w-full px-3 py-1.5 text-xs"
+              />
+            </div>
+          </div>
+
+          {showNewPartner && (
+            <form
+              onSubmit={handleQuickCreatePartner}
+              className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#F1F2F6]"
+            >
+              <input
+                type="text"
+                required
+                value={newPartnerName}
+                onChange={(e) => setNewPartnerName(e.target.value)}
+                placeholder={mode === 'IN' ? '新供应商名称' : '新客户姓名'}
+                className="field-input flex-1 min-w-[120px] px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                value={newPartnerPhone}
+                onChange={(e) => setNewPartnerPhone(e.target.value)}
+                placeholder="手机号（选填）"
+                className="field-input w-32 px-2.5 py-1.5 text-xs font-mono"
+              />
+              <button
+                type="submit"
+                className="btn-primary rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                保存
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
+      {/* 展开区 2：收款状态 / 抹零 */}
+      {showPaymentOptions && (mode === 'IN' || mode === 'OUT') && (
+        <div className="rounded-xl bg-white p-3.5 shadow-[0_1px_4px_rgba(15,23,42,0.04)] grid grid-cols-2 sm:grid-cols-4 gap-3 animate-fade-in">
+          <div className="col-span-2">
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">收付款方式</label>
+            <div className="segmented-track grid grid-cols-3 text-xs">
+              {(
+                [
+                  { key: 'PAID', label: '已结清' },
+                  { key: 'PARTIAL', label: '部分结清' },
+                  { key: 'UNPAID', label: mode === 'OUT' ? '先挂账' : '先赊账' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    setPaymentMode(opt.key);
+                    if (opt.key === 'PARTIAL' && !paidAmountInput) {
+                      setPaidAmountInput(String(effectiveTotal));
+                    }
+                  }}
+                  className={`rounded-[8px] py-1.5 font-medium transition-all cursor-pointer ${
+                    paymentMode === opt.key ? 'segmented-btn-active' : 'segmented-btn-idle'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">整单抹零</label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={customTotal}
+              onChange={(e) => setCustomTotal(e.target.value)}
+              placeholder={linesTotal.toFixed(2)}
+              className="field-input w-full px-2.5 py-1.5 text-right font-mono tabular-nums text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+              {paymentMode === 'PARTIAL'
+                ? mode === 'OUT'
+                  ? '本次实收'
+                  : '本次实付'
+                : '尚欠余额'}
+            </label>
+            {paymentMode === 'PARTIAL' ? (
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max={effectiveTotal}
+                value={paidAmountInput}
+                onChange={(e) => setPaidAmountInput(e.target.value)}
+                className="field-input w-full px-2.5 py-1.5 text-right font-mono tabular-nums text-xs"
+              />
+            ) : (
+              <div
+                className={`py-1.5 text-right font-mono tabular-nums text-xs font-semibold ${
+                  remainingBalance > 0 ? 'text-rose-600' : 'text-slate-400'
+                }`}
+              >
+                {formatMoney(remainingBalance)}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 主结算操作行 */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-1">
+        <div className="flex items-baseline justify-between sm:justify-start gap-3">
+          <span className="text-xs text-slate-400">
+            已选 <span className="font-mono font-semibold text-[#1F2329]">{lines.length}</span> 项
+          </span>
+          {(mode === 'IN' || mode === 'OUT') && (
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-xs text-slate-500">合计</span>
+              <span className="font-mono tabular-nums text-xl font-semibold tracking-[-0.02em] text-[#1F2329]">
+                {formatMoney(effectiveTotal)}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          {lines.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setLines([])}
+              className="btn-secondary rounded-xl px-3.5 py-2.5 text-xs font-medium text-slate-500 whitespace-nowrap cursor-pointer"
+            >
+              清空
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={submitting || lines.length === 0}
+            onClick={handleSubmitOrder}
+            className="btn-primary flex-1 sm:flex-none rounded-xl px-6 py-2.5 text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer"
+          >
+            {submitting
+              ? '正在保存...'
+              : mode === 'OUT'
+              ? '确认卖货开单'
+              : mode === 'IN'
+              ? '确认进货入库'
+              : mode === 'ADJUST'
+              ? '确认提交盘点'
+              : '确认调拨移库'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
-    <div className={`space-y-4 ${lines.length > 0 ? 'pb-20 md:pb-0' : ''}`}>
-      {/* 顶部模式切换：纯日常中文，零英文缩写 */}
+    <div className={`space-y-4 ${lines.length > 0 ? 'pb-24 lg:pb-0' : ''}`}>
+      {/* 顶部模式切换：单库区店铺自动隐藏移库，保持 3 个清爽选项 */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="segmented-track grid grid-cols-4 w-full sm:w-auto sm:inline-flex text-xs">
-          {(
-            [
-              { key: 'OUT', shortLabel: '卖货', label: '卖货出库', icon: ArrowUpRight },
-              { key: 'IN', shortLabel: '进货', label: '进货入库', icon: ArrowDownLeft },
-              { key: 'ADJUST', shortLabel: '盘点', label: '库存盘点', icon: SlidersHorizontal },
-              { key: 'TRANSFER', shortLabel: '移库', label: '调拨移库', icon: ArrowLeftRight },
-            ] as const
-          ).map((t) => {
+        <div
+          className={`segmented-track grid ${
+            showTransferTab ? 'grid-cols-4' : 'grid-cols-3'
+          } w-full sm:w-auto sm:inline-flex text-xs`}
+        >
+          {modeTabs.map((t) => {
             const Icon = t.icon;
             return (
               <button
@@ -729,505 +1232,42 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
               )}
             </div>
 
-            {/* 已选货品清单（清爽条目 + 一键加减数量，无需面对复杂表格） */}
-            {lines.length === 0 ? (
-              <div className="px-6 py-14 text-center">
-                <p className="text-sm font-medium text-slate-600">
-                  {mode === 'OUT'
-                    ? '先选要卖的货品'
-                    : mode === 'IN'
-                    ? '先选本次进货的货品'
-                    : mode === 'ADJUST'
-                    ? frequentItems.length === 0
-                      ? '初次盘点？直接边盘点边添加货品与品类'
-                      : '先选要盘点的货品，或随时新增货品'
-                    : '先选要移库的货品'}
-                </p>
-                <p className="mt-1.5 text-xs text-slate-400">
-                  {frequentItems.length === 0
-                    ? '点击下方按钮添加第一种货品，保存后会自动加入盘点清单填数量'
-                    : '在上面搜名字或拼音，或者直接点旁边「常用货品」里的卡片'}
-                </p>
-                {(mode === 'ADJUST' || frequentItems.length === 0) && (
-                  <button
-                    type="button"
-                    onClick={() => openCreateItemModal(searchQuery)}
-                    className="btn-primary mt-4 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>添加新货品 / 品类</span>
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="divide-y divide-[#F1F2F6]">
-                {lines.map((line) => {
-                  const qtyNum = Number(line.qty) || 0;
-                  const priceNum = Number(line.unitPrice) || 0;
-                  const subTotal = Math.round(qtyNum * priceNum * 100) / 100;
-                  const adjustDiff = (Number(line.actualQty) || 0) - line.item.current_qty;
-                  const overStock = mode === 'OUT' && qtyNum > line.item.current_qty;
-
-                  return (
-                    <div key={line.uid} className="p-4 sm:px-5 space-y-3">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-[#1F2329] truncate">
-                            {line.item.name}
-                          </div>
-                          <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
-                            {line.item.spec ? `${line.item.spec} · ` : ''}
-                            现有 {formatNumber(line.item.current_qty)} {line.item.unit}
-                            {overStock && (
-                              <span className="ml-2 text-rose-600 font-sans font-medium">
-                                库存不足
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => removeLine(line.uid)}
-                          className="rounded-xl p-1.5 text-slate-300 hover:bg-rose-50 hover:text-rose-600 transition-colors cursor-pointer shrink-0"
-                          title="移除这项"
-                          aria-label="移除货品"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-
-                      {/* 卖货 / 进货行：一键加减数量 + 可改单价 + 小计 */}
-                      {(mode === 'IN' || mode === 'OUT') && (
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div className="inline-flex items-center rounded-xl bg-[#F6F7FA] p-1">
-                            <button
-                              type="button"
-                              onClick={() => stepQty(line.uid, -1)}
-                              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-white hover:text-[#1F2329] transition-colors cursor-pointer"
-                              aria-label="减少数量"
-                            >
-                              <Minus className="h-3.5 w-3.5" />
-                            </button>
-                            <input
-                              ref={(el) => {
-                                qtyRefs.current[line.uid] = el;
-                              }}
-                              type="number"
-                              step="any"
-                              min="0"
-                              value={line.qty}
-                              onChange={(e) => updateLine(line.uid, { qty: e.target.value })}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  const priceEl = priceRefs.current[line.uid];
-                                  priceEl?.focus();
-                                  priceEl?.select();
-                                }
-                              }}
-                              className={`w-14 bg-transparent text-center font-mono tabular-nums text-sm font-semibold focus:outline-none ${
-                                overStock ? 'text-rose-600' : 'text-[#1F2329]'
-                              }`}
-                            />
-                            <button
-                              type="button"
-                              onClick={() => stepQty(line.uid, 1)}
-                              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-white hover:text-[#1F2329] transition-colors cursor-pointer"
-                              aria-label="增加数量"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-
-                          <div className="flex items-center gap-3 ml-auto">
-                            <div className="flex items-center gap-1.5 text-xs text-slate-400">
-                              <span>{mode === 'IN' ? '进价' : '单价'}</span>
-                              <input
-                                ref={(el) => {
-                                  priceRefs.current[line.uid] = el;
-                                }}
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                value={line.unitPrice}
-                                onChange={(e) => updateLine(line.uid, { unitPrice: e.target.value })}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    focusSearchBox();
-                                  }
-                                }}
-                                className="field-input w-22 px-2.5 py-1.5 text-right font-mono tabular-nums text-xs font-medium text-[#1F2329]"
-                              />
-                            </div>
-
-                            <div className="min-w-[72px] text-right font-mono tabular-nums text-sm font-semibold text-[#1F2329]">
-                              {formatMoney(subTotal)}
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* 盘点行：实盘数量 + 盈亏差额 + 可选成本校准 */}
-                      {mode === 'ADJUST' && (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 items-end">
-                          <div>
-                            <label className="block text-[11px] text-slate-400 mb-1">
-                              实物盘点数量 ({line.item.unit})
-                            </label>
-                            <input
-                              ref={(el) => {
-                                qtyRefs.current[line.uid] = el;
-                              }}
-                              type="number"
-                              step="any"
-                              min="0"
-                              value={line.actualQty}
-                              onChange={(e) => updateLine(line.uid, { actualQty: e.target.value })}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  focusSearchBox();
-                                }
-                              }}
-                              className="field-input w-full px-3 py-2 text-right font-mono tabular-nums text-sm font-semibold"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-[11px] text-slate-400 mb-1">
-                              单位成本（可选）
-                            </label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={line.unitPrice}
-                              onChange={(e) => updateLine(line.uid, { unitPrice: e.target.value })}
-                              placeholder="保持原价"
-                              className="field-input w-full px-3 py-2 text-right font-mono tabular-nums text-xs"
-                            />
-                          </div>
-
-                          <div className="col-span-2 sm:col-span-1 text-right pb-2 font-mono tabular-nums text-xs font-semibold">
-                            <span
-                              className={
-                                adjustDiff > 0
-                                  ? 'text-emerald-700'
-                                  : adjustDiff < 0
-                                  ? 'text-rose-600'
-                                  : 'text-slate-400'
-                              }
-                            >
-                              {adjustDiff > 0
-                                ? `盘盈 +${formatNumber(adjustDiff)}`
-                                : adjustDiff < 0
-                                ? `盘亏 ${formatNumber(adjustDiff)}`
-                                : '数量一致'}
-                            </span>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* 移库行：目标库区 */}
-                      {mode === 'TRANSFER' && (
-                        <div className="flex items-center justify-between gap-3">
-                          <span className="text-xs text-slate-500">调入库区</span>
-                          <select
-                            value={line.targetLocationId}
-                            onChange={(e) =>
-                              updateLine(line.uid, { targetLocationId: e.target.value })
-                            }
-                            className="field-input w-48 px-3 py-1.5 text-xs"
-                          >
-                            <option value="">未分配库区</option>
-                            {locations.map((loc) => (
-                              <option key={loc.id} value={loc.id}>
-                                {loc.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* 底部结账与渐进展开项（平时极简，需要改客户/挂账/抹零点一下即开） */}
-            <div className="border-t border-[#F1F2F6] bg-[#FAFBFD]/85 p-4 sm:p-5 space-y-3.5 rounded-b-2xl">
-              {/* 两个轻量按需展开开关 */}
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPartnerNote((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                    showPartnerNote || selectedPartner || orderNote.trim()
-                      ? 'bg-[#FFF2F0] text-[#C8382E]'
-                      : 'bg-white text-slate-600 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_0_0_1px_rgba(15,23,42,0.06)] hover:text-[#1F2329]'
-                  }`}
-                >
-                  <User className="h-3.5 w-3.5" />
-                  <span className="max-w-[140px] truncate">{partnerSummaryLabel}</span>
-                  {orderNote.trim() && <span className="text-[11px] opacity-75">· 有备注</span>}
-                  {showPartnerNote ? (
-                    <ChevronUp className="h-3 w-3" />
-                  ) : (
-                    <ChevronDown className="h-3 w-3" />
-                  )}
-                </button>
-
-                {(mode === 'IN' || mode === 'OUT') && (
-                  <button
-                    type="button"
-                    onClick={() => setShowPaymentOptions((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                      showPaymentOptions || paymentMode !== 'PAID' || customTotal.trim() !== ''
-                        ? 'bg-[#FFF2F0] text-[#C8382E]'
-                        : 'bg-white text-slate-600 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_0_0_1px_rgba(15,23,42,0.06)] hover:text-[#1F2329]'
-                    }`}
-                  >
-                    <Wallet className="h-3.5 w-3.5" />
-                    <span>{paymentSummaryLabel}</span>
-                    {showPaymentOptions ? (
-                      <ChevronUp className="h-3 w-3" />
-                    ) : (
-                      <ChevronDown className="h-3 w-3" />
-                    )}
-                  </button>
-                )}
-              </div>
-
-              {/* 展开区 1：客户 / 供应商 + 备注 */}
-              {showPartnerNote && (
-                <div className="rounded-xl bg-white p-3.5 shadow-[0_1px_4px_rgba(15,23,42,0.04)] space-y-3 animate-fade-in">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {(mode === 'OUT' || mode === 'IN') && (
-                      <div className="relative">
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-[11px] font-medium text-slate-500">
-                            {mode === 'OUT' ? '客户（留空即散客）' : '供应商'}
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => setShowNewPartner((v) => !v)}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D9463B] hover:underline cursor-pointer"
-                          >
-                            <UserPlus className="h-3 w-3" />
-                            新建
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          value={partnerQuery}
-                          onFocus={() => setPartnerDropdownOpen(true)}
-                          onBlur={() => setTimeout(() => setPartnerDropdownOpen(false), 160)}
-                          onChange={(e) => {
-                            setPartnerQuery(e.target.value);
-                            setSelectedPartner(null);
-                            setPartnerDropdownOpen(true);
-                          }}
-                          placeholder={mode === 'OUT' ? '搜客户名字或拼音...' : '搜供应商名字或拼音...'}
-                          className="field-input w-full px-3 py-1.5 text-xs"
-                        />
-                        {partnerDropdownOpen && filteredPartners.length > 0 && (
-                          <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-44 overflow-y-auto rounded-xl bg-white shadow-[0_12px_32px_-8px_rgba(15,23,42,0.16),0_0_0_1px_rgba(15,23,42,0.06)] divide-y divide-[#F1F2F6]">
-                            {filteredPartners.map((p) => (
-                              <button
-                                key={p.id}
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  setSelectedPartner(p);
-                                  setPartnerQuery(p.name);
-                                  setPartnerDropdownOpen(false);
-                                }}
-                                className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-[#FAFBFD] cursor-pointer"
-                              >
-                                <span className="font-medium text-[#1F2329]">{p.name}</span>
-                                <span className="text-slate-400 font-mono">{p.phone || ''}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <div className={mode === 'ADJUST' || mode === 'TRANSFER' ? 'sm:col-span-2' : ''}>
-                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                        {mode === 'ADJUST' ? '盘点说明' : '单据备注'}
-                      </label>
-                      <input
-                        type="text"
-                        value={orderNote}
-                        onChange={(e) => setOrderNote(e.target.value)}
-                        placeholder={
-                          mode === 'ADJUST'
-                            ? '例如：首次启用期初盘点 / 月末核对'
-                            : '选填，如送货地址或特殊说明'
-                        }
-                        className="field-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </div>
-                  </div>
-
-                  {showNewPartner && (
-                    <form
-                      onSubmit={handleQuickCreatePartner}
-                      className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#F1F2F6]"
-                    >
-                      <input
-                        type="text"
-                        required
-                        value={newPartnerName}
-                        onChange={(e) => setNewPartnerName(e.target.value)}
-                        placeholder={mode === 'IN' ? '新供应商名称' : '新客户姓名'}
-                        className="field-input flex-1 min-w-[120px] px-2.5 py-1.5 text-xs"
-                      />
-                      <input
-                        type="text"
-                        value={newPartnerPhone}
-                        onChange={(e) => setNewPartnerPhone(e.target.value)}
-                        placeholder="手机号（选填）"
-                        className="field-input w-32 px-2.5 py-1.5 text-xs font-mono"
-                      />
-                      <button
-                        type="submit"
-                        className="btn-primary rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-                      >
-                        保存
-                      </button>
-                    </form>
-                  )}
-                </div>
-              )}
-
-              {/* 展开区 2：收款状态 / 抹零 */}
-              {showPaymentOptions && (mode === 'IN' || mode === 'OUT') && (
-                <div className="rounded-xl bg-white p-3.5 shadow-[0_1px_4px_rgba(15,23,42,0.04)] grid grid-cols-2 sm:grid-cols-4 gap-3 animate-fade-in">
-                  <div className="col-span-2">
-                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                      收付款方式
-                    </label>
-                    <div className="segmented-track grid grid-cols-3 text-xs">
-                      {(
-                        [
-                          { key: 'PAID', label: '已结清' },
-                          { key: 'PARTIAL', label: '部分结清' },
-                          { key: 'UNPAID', label: mode === 'OUT' ? '先挂账' : '先赊账' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          onClick={() => {
-                            setPaymentMode(opt.key);
-                            if (opt.key === 'PARTIAL' && !paidAmountInput) {
-                              setPaidAmountInput(String(effectiveTotal));
-                            }
-                          }}
-                          className={`rounded-[8px] py-1.5 font-medium transition-all cursor-pointer ${
-                            paymentMode === opt.key ? 'segmented-btn-active' : 'segmented-btn-idle'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                      整单抹零
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={customTotal}
-                      onChange={(e) => setCustomTotal(e.target.value)}
-                      placeholder={linesTotal.toFixed(2)}
-                      className="field-input w-full px-2.5 py-1.5 text-right font-mono tabular-nums text-xs"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                      {paymentMode === 'PARTIAL'
-                        ? mode === 'OUT'
-                          ? '本次实收'
-                          : '本次实付'
-                        : '尚欠余额'}
-                    </label>
-                    {paymentMode === 'PARTIAL' ? (
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        max={effectiveTotal}
-                        value={paidAmountInput}
-                        onChange={(e) => setPaidAmountInput(e.target.value)}
-                        className="field-input w-full px-2.5 py-1.5 text-right font-mono tabular-nums text-xs"
-                      />
-                    ) : (
-                      <div
-                        className={`py-1.5 text-right font-mono tabular-nums text-xs font-semibold ${
-                          remainingBalance > 0 ? 'text-rose-600' : 'text-slate-400'
-                        }`}
-                      >
-                        {formatMoney(remainingBalance)}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* 主结算操作行 */}
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-1">
-                <div className="flex items-baseline justify-between sm:justify-start gap-3">
-                  <span className="text-xs text-slate-400">
-                    已选 <span className="font-mono font-semibold text-[#1F2329]">{lines.length}</span> 项
-                  </span>
-                  {(mode === 'IN' || mode === 'OUT') && (
-                    <div className="flex items-baseline gap-1.5">
-                      <span className="text-xs text-slate-500">合计</span>
-                      <span className="font-mono tabular-nums text-xl font-semibold tracking-[-0.02em] text-[#1F2329]">
-                        {formatMoney(effectiveTotal)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  {lines.length > 0 && (
+            {/* 桌面端内联已选清单与结账栏（移动端收进原生底部购物车抽屉，让常用货品直接占据首屏） */}
+            <div className="hidden lg:block">
+              {lines.length === 0 ? (
+                <div className="px-6 py-14 text-center">
+                  <p className="text-sm font-medium text-slate-600">
+                    {mode === 'OUT'
+                      ? '先选要卖的货品'
+                      : mode === 'IN'
+                      ? '先选本次进货的货品'
+                      : mode === 'ADJUST'
+                      ? frequentItems.length === 0
+                        ? '初次盘点？直接边盘点边添加货品与品类'
+                        : '先选要盘点的货品，或随时新增货品'
+                      : '先选要移库的货品'}
+                  </p>
+                  <p className="mt-1.5 text-xs text-slate-400">
+                    {frequentItems.length === 0
+                      ? '点击下方按钮添加第一种货品，支持直接录入实物库存并连续添加'
+                      : '在上面搜名字或拼音，或者直接点旁边「常用货品」里的卡片'}
+                  </p>
+                  {(mode === 'ADJUST' || frequentItems.length === 0) && (
                     <button
                       type="button"
-                      onClick={() => setLines([])}
-                      className="btn-secondary rounded-xl px-3.5 py-2.5 text-xs font-medium text-slate-500 whitespace-nowrap cursor-pointer"
+                      onClick={() => openCreateItemModal(searchQuery)}
+                      className="btn-primary mt-4 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium cursor-pointer"
                     >
-                      清空
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>添加新货品 / 品类</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    disabled={submitting || lines.length === 0}
-                    onClick={handleSubmitOrder}
-                    className="btn-primary flex-1 sm:flex-none rounded-xl px-6 py-2.5 text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer"
-                  >
-                    {submitting
-                      ? '正在保存...'
-                      : mode === 'OUT'
-                      ? '确认卖货开单'
-                      : mode === 'IN'
-                      ? '确认进货入库'
-                      : mode === 'ADJUST'
-                      ? '确认提交盘点'
-                      : '确认调拨移库'}
-                  </button>
                 </div>
-              </div>
+              ) : (
+                renderCartLines()
+              )}
+
+              {renderCheckoutControls(false)}
             </div>
           </div>
         </div>
@@ -1330,25 +1370,55 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         </aside>
       </div>
 
-      {/* 移动端原生吸底结账条（选货后立即可在拇指区一键提交，无需来回滚屏） */}
+      {/* 移动端唯一吸底购物车结账条（< lg 屏幕：点左侧展开完整购物车抽屉改数量/客户，点右侧直接提交或核对） */}
       {lines.length > 0 && (
-        <div className="md:hidden fixed left-0 right-0 bottom-[calc(56px+env(safe-area-inset-bottom,0px))] z-20 border-t border-[#EFEFF4] bg-white/95 backdrop-blur-md px-4 py-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] animate-fade-in">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[11px] text-slate-400">
-                已选 <span className="font-mono font-semibold text-[#1F2329]">{lines.length}</span> 项
+        <div className="lg:hidden fixed left-0 right-0 bottom-[calc(56px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-20 border-t border-[#EFEFF4] bg-white/95 backdrop-blur-md px-4 py-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] animate-fade-in">
+          <div className="flex items-center justify-between gap-3 max-w-2xl mx-auto">
+            <button
+              type="button"
+              onClick={() => setMobileCartOpen(true)}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left active:opacity-80 cursor-pointer"
+            >
+              <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#FFF2F0] text-[#D9463B]">
+                <ShoppingBag className="h-4.5 w-4.5" strokeWidth={2} />
+                <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#D9463B] px-1 font-mono text-[10px] font-semibold text-white">
+                  {lines.length}
+                </span>
               </div>
-              {(mode === 'IN' || mode === 'OUT') && (
-                <div className="font-mono tabular-nums text-base font-semibold text-[#1F2329] leading-tight">
-                  {formatMoney(effectiveTotal)}
-                </div>
-              )}
-            </div>
+              <div className="min-w-0">
+                {(mode === 'IN' || mode === 'OUT') ? (
+                  <>
+                    <div className="font-mono tabular-nums text-base font-semibold text-[#1F2329] leading-tight">
+                      {formatMoney(effectiveTotal)}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      点此改数量、单价或选客户
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-sm font-semibold text-[#1F2329] leading-tight">
+                      已选 {lines.length} 种货品
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {mode === 'ADJUST' ? '点此填写实盘数量并提交' : '点此选择调入库区并提交'}
+                    </div>
+                  </>
+                )}
+              </div>
+            </button>
+
             <button
               type="button"
               disabled={submitting}
-              onClick={handleSubmitOrder}
-              className="btn-primary rounded-full px-5 py-2.5 text-xs font-semibold disabled:opacity-45 whitespace-nowrap cursor-pointer"
+              onClick={() => {
+                if (mode === 'ADJUST' || mode === 'TRANSFER') {
+                  setMobileCartOpen(true);
+                } else {
+                  void handleSubmitOrder();
+                }
+              }}
+              className="btn-primary rounded-full px-5 py-2.5 text-xs font-semibold disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
             >
               {submitting
                 ? '保存中...'
@@ -1357,9 +1427,54 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                 : mode === 'IN'
                 ? '确认进货'
                 : mode === 'ADJUST'
-                ? '提交盘点'
-                : '确认移库'}
+                ? '核对盘点'
+                : '核对移库'}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* 移动端原生底部购物车与结算抽屉 */}
+      {mobileCartOpen && lines.length > 0 && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex items-end bg-[#0F172A]/40 backdrop-blur-[2px] animate-fade-in"
+          onClick={() => setMobileCartOpen(false)}
+        >
+          <div
+            className="w-full max-h-[88dvh] flex flex-col overflow-hidden rounded-t-3xl bg-white shadow-[0_-16px_44px_rgba(15,23,42,0.2)] animate-sheet-up pb-safe"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-center pt-2.5 pb-1 shrink-0">
+              <div className="h-1.5 w-10 rounded-full bg-slate-200" />
+            </div>
+            <div className="surface-header flex items-center justify-between px-4 py-3 shrink-0">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold text-[#1F2329]">
+                  {mode === 'OUT'
+                    ? '待卖清单'
+                    : mode === 'IN'
+                    ? '本次进货清单'
+                    : mode === 'ADJUST'
+                    ? '盘点数量核对'
+                    : '移库清单'}
+                </span>
+                <span className="rounded-full bg-[#F5F6F8] px-2 py-0.5 font-mono text-[11px] font-medium text-slate-500">
+                  {lines.length} 项
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileCartOpen(false)}
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-[#F5F6F8] hover:text-[#1F2329] cursor-pointer"
+                aria-label="收起清单"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto">{renderCartLines()}</div>
+
+            <div className="shrink-0">{renderCheckoutControls(true)}</div>
           </div>
         </div>
       )}

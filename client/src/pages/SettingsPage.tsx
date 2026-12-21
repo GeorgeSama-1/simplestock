@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   ArrowDown,
-  ArrowRight,
   ArrowUp,
   CheckCircle2,
   Database,
@@ -336,13 +335,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     <div className="space-y-5 sm:space-y-6 max-w-5xl">
       <div>
         <div className="flex flex-wrap items-start justify-between gap-x-2">
-          <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#111318]">
-            设置与数据迁移
+          <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#1F2329]">
+            设置与备份
           </h1>
           <InstallApp />
         </div>
         <p className="text-xs text-slate-500 mt-0.5">
-          管理出库单抬头、存放库区、Excel 批量建档以及本地与服务器之间的 .db 零损迁移
+          管理小票抬头、存放库区、表格批量导入和整店数据备份
         </p>
       </div>
 
@@ -645,31 +644,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       </section>
 
-      {/* 4. 平滑迁移中心：本地 -> 服务器零损迁移 */}
+      {/* 4. 数据备份与恢复 */}
       <section className="surface-card overflow-hidden">
         <div className="surface-header px-4 sm:px-5 py-3 flex items-center gap-2">
           <Database className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
-          <h2 className="inline-flex items-center gap-1 text-sm font-semibold text-[#111318]">
-            <span>平滑迁移中心（本地</span>
-            <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
-            <span>服务器零损迁移）</span>
-          </h2>
+          <h2 className="text-sm font-semibold text-[#1F2329]">数据备份与恢复</h2>
         </div>
         <div className="p-4 sm:p-5 space-y-4">
           <p className="text-xs leading-relaxed text-slate-600">
-            系统底层采用 SQLite 单文件存储（
-            <code className="rounded bg-[#F1F3F6] px-1.5 py-0.5 font-mono text-[11px] text-[#111318]">
-              ./data/inventory.db
-            </code>
-            ）。导出时自动调用{' '}
-            <code className="rounded bg-[#F1F3F6] px-1.5 py-0.5 font-mono text-[11px] text-[#111318]">
-              VACUUM INTO
-            </code>{' '}
-            生成完整一致的快照文件，避免 WAL 未刷盘损坏；上传恢复时将严格校验文件完整性，并在覆盖前自动备份旧库至{' '}
-            <code className="rounded bg-[#F1F3F6] px-1.5 py-0.5 font-mono text-[11px] text-[#111318]">
-              data/backups/
-            </code>
-            。
+            定期把整店货品、单据和账目导出为一个备份文件保存，换手机、换电脑或迁移服务器时直接上传即可恢复。恢复前系统会自动留一份旧数据备份，防止误操作覆盖。
           </p>
 
           {restoreMsg && (

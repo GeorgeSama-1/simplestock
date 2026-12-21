@@ -71,11 +71,11 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
     <div className="space-y-4">
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#111318]">
-            库存流水记录
+          <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#1F2329]">
+            变动明细
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            只读全量库存变动审计账本 · 当前显示 {movements.length} 条
+            所有卖货、进货和盘点记录都在这里 · 当前显示 {movements.length} 条
           </p>
         </div>
         <button
@@ -85,7 +85,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
           className="btn-secondary inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs whitespace-nowrap disabled:opacity-50 cursor-pointer"
         >
           <Download className="h-3.5 w-3.5 text-slate-500" />
-          {exporting ? '正在导出...' : '导出当前流水 (.xlsx)'}
+          {exporting ? '正在导出...' : '导出明细 (.xlsx)'}
         </button>
       </div>
 

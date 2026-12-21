@@ -4,7 +4,11 @@ import { z } from 'zod';
 import type { DatabaseManager } from '../db/database.ts';
 import { createRepositories } from '../repositories/index.ts';
 import type { OrderType, PartnerType, PaymentStatus } from '../repositories/types.ts';
-import { AuthService } from '../services/auth.service.ts';
+import {
+  AuthService,
+  SESSION_COOKIE_NAME,
+  TOKEN_TTL_SECONDS,
+} from '../services/auth.service.ts';
 import { ExcelService } from '../services/excel.service.ts';
 import { AppError, StockService } from '../services/stock.service.ts';
 
@@ -157,6 +161,85 @@ function extractBearerToken(headerValue: string | undefined): string | undefined
   return match?.[1]?.trim() || undefined;
 }
 
+function extractCookieToken(cookieHeader: string | undefined, name: string): string | undefined {
+  if (!cookieHeader) return undefined;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key !== name) continue;
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!rawVal) return undefined;
+    try {
+      return decodeURIComponent(rawVal);
+    } catch {
+      return rawVal;
+    }
+  }
+  return undefined;
+}
+
+function isSecureRequest(c: {
+  req: { header: (name: string) => string | undefined; url: string };
+}): boolean {
+  const forwardedProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  if (forwardedProto === 'https') return true;
+  if (forwardedProto === 'http') return false;
+  return c.req.url.startsWith('https://');
+}
+
+function buildSessionCookie(token: string, secure: boolean, maxAgeSeconds: number): string {
+  const attrs = secure
+    ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSeconds}`
+    : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; ${attrs}`;
+}
+
+function buildClearSessionCookie(secure: boolean): string {
+  const attrs = secure
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0'
+    : 'HttpOnly; SameSite=Lax; Path=/; Max-Age=0';
+  return `${SESSION_COOKIE_NAME}=; ${attrs}`;
+}
+
+function resolveRequestAuth(c: {
+  req: { header: (name: string) => string | undefined };
+}): { token: string | undefined; source: 'bearer' | 'cookie' | 'none' } {
+  const bearer = extractBearerToken(c.req.header('authorization'));
+  if (bearer) return { token: bearer, source: 'bearer' };
+  const cookieToken = extractCookieToken(c.req.header('cookie'), SESSION_COOKIE_NAME);
+  if (cookieToken) return { token: cookieToken, source: 'cookie' };
+  return { token: undefined, source: 'none' };
+}
+
+function isSafeCsrfRequest(c: {
+  req: { header: (name: string) => string | undefined };
+}): boolean {
+  if (c.req.header('x-requested-with')?.trim().toLowerCase() === 'fetch') {
+    return true;
+  }
+  const origin = c.req.header('origin')?.trim();
+  const host = (
+    c.req.header('x-forwarded-host')?.split(',')[0] ||
+    c.req.header('host') ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  if (origin && host) {
+    try {
+      const parsedOrigin = new URL(origin);
+      if (parsedOrigin.host.toLowerCase() === host) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function getClientRateLimitKey(c: {
   req: { header: (name: string) => string | undefined };
   env: unknown;
@@ -229,7 +312,7 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
   // 0. 门禁认证接口（公开）
   api.get('/auth/status', (c) => {
     const mode = authService.getMode();
-    const token = extractBearerToken(c.req.header('authorization'));
+    const { token } = resolveRequestAuth(c);
     const verified = authService.verifyToken(token);
     return c.json({
       mode,
@@ -241,6 +324,7 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
   api.post('/auth/setup', async (c) => {
     const body = authSetupSchema.parse(await c.req.json());
     const result = authService.setupInitialPassword(body.password);
+    c.header('Set-Cookie', buildSessionCookie(result.token, isSecureRequest(c), TOKEN_TTL_SECONDS));
     return c.json({ ok: true, token: result.token, mode: result.mode }, 201);
   });
 
@@ -248,12 +332,13 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     const body = authLoginSchema.parse(await c.req.json());
     const clientKey = getClientRateLimitKey(c);
     const result = authService.login(body.password, clientKey);
+    c.header('Set-Cookie', buildSessionCookie(result.token, isSecureRequest(c), TOKEN_TTL_SECONDS));
     return c.json({ ok: true, token: result.token, mode: result.mode });
   });
 
-  // 强制全站 API 鉴权中间件：以下所有接口均需有效 Bearer 会话令牌
+  // 强制全站 API 鉴权中间件：支持 Bearer 令牌或 HttpOnly 持久会话 Cookie（Cookie 写操作强制 CSRF 校验）
   api.use('*', async (c, next) => {
-    const token = extractBearerToken(c.req.header('authorization'));
+    const { token, source } = resolveRequestAuth(c);
     const verified = authService.verifyToken(token);
     if (!verified.valid) {
       return c.json(
@@ -264,18 +349,35 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
         401
       );
     }
+    const method = c.req.method.toUpperCase();
+    const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    if (source === 'cookie' && isMutating && !isSafeCsrfRequest(c)) {
+      return c.json(
+        {
+          error: '请求来源校验未通过，请刷新页面后重试',
+          code: 'CSRF_REJECTED',
+        },
+        403
+      );
+    }
     await next();
   });
 
   api.post('/auth/logout', (c) => {
-    const token = extractBearerToken(c.req.header('authorization'));
-    authService.revokeToken(token);
+    const bearer = extractBearerToken(c.req.header('authorization'));
+    const cookieToken = extractCookieToken(c.req.header('cookie'), SESSION_COOKIE_NAME);
+    authService.revokeToken(bearer);
+    if (cookieToken && cookieToken !== bearer) {
+      authService.revokeToken(cookieToken);
+    }
+    c.header('Set-Cookie', buildClearSessionCookie(isSecureRequest(c)));
     return c.json({ ok: true });
   });
 
   api.post('/auth/change-password', async (c) => {
     const body = authChangePasswordSchema.parse(await c.req.json());
     const result = authService.changePassword(body.currentPassword, body.newPassword);
+    c.header('Set-Cookie', buildSessionCookie(result.token, isSecureRequest(c), TOKEN_TTL_SECONDS));
     return c.json({ ok: true, token: result.token, mode: result.mode });
   });
 

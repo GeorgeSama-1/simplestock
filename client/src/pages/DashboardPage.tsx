@@ -116,7 +116,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     ? 'text-rose-600'
     : 'text-[#1F2329]';
 
-  const isBrandNewShop = stats.active_item_count === 0 && recentOrders.length === 0;
+  const isEmptyShop = stats.active_item_count === 0;
+  const isBrandNewShop = isEmptyShop && recentOrders.length === 0;
   const todoCount =
     lowStockItems.length +
     (stats.total_receivable > 0 ? 1 : 0) +
@@ -128,12 +129,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       <div className="flex items-end justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.025em] text-[#1F2329]">
-            {getGreeting()}，准备记点什么？
+            {isEmptyShop ? `${getGreeting()}，先把货品录进库吧` : `${getGreeting()}，准备记点什么？`}
           </h1>
           <p className="mt-1 text-xs text-slate-400 font-mono tabular-nums">
             {stats.today_date}
             <span className="mx-1.5 font-sans">·</span>
-            <span className="font-sans">选下面任意一项，点一下就开始</span>
+            <span className="font-sans">
+              {isEmptyShop
+                ? '货品库目前为空，点下方红色卡片边盘点边添加'
+                : '选下面任意一项，点一下就开始'}
+            </span>
           </p>
         </div>
 
@@ -149,58 +154,111 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </button>
       </div>
 
-      {/* 核心动作入口：番茄ToDo 式的三大直观卡片（唯一视觉重心在「卖货出库」） */}
+      {/* 核心动作入口：首次空库时将「录入首批货品 / 盘点」设为唯一视觉重心，日常运营时「卖货出库」为主重心 */}
       <section aria-label="快捷开单入口" className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-        {/* 主动作：卖货出库 */}
-        <button
-          type="button"
-          onClick={() => onStartOrder('OUT')}
-          className="group relative flex items-center justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#EA584C] to-[#D9463B] p-5 text-left text-white shadow-[0_10px_24px_-8px_rgba(217,70,59,0.45)] hover:from-[#DF4B3F] hover:to-[#C83A30] active:scale-[0.99] transition-all cursor-pointer"
-        >
-          <div className="min-w-0">
-            <div className="text-base font-semibold tracking-[-0.01em]">卖货出库</div>
-            <div className="mt-1 text-xs text-white/85">选货收款，可打印小票</div>
-          </div>
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/18 text-white transition-transform group-hover:translate-x-0.5">
-            <ArrowUpRight className="h-5 w-5" strokeWidth={2.2} />
-          </div>
-        </button>
+        {isEmptyShop ? (
+          <>
+            {/* 空库主动作：录入首批货品（盘点建库） */}
+            <button
+              type="button"
+              onClick={() => onStartOrder('ADJUST')}
+              className="group relative flex items-center justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#EA584C] to-[#D9463B] p-5 text-left text-white shadow-[0_10px_24px_-8px_rgba(217,70,59,0.45)] hover:from-[#DF4B3F] hover:to-[#C83A30] active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-base font-semibold tracking-[-0.01em]">录入首批货品</div>
+                <div className="mt-1 text-xs text-white/85">边盘点边建档，支持连续录入</div>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/18 text-white transition-transform group-hover:translate-x-0.5">
+                <SlidersHorizontal className="h-5 w-5" strokeWidth={2.2} />
+              </div>
+            </button>
 
-        {/* 次动作：进货入库 */}
-        <button
-          type="button"
-          onClick={() => onStartOrder('IN')}
-          className="surface-card group flex items-center justify-between gap-4 p-5 text-left hover:shadow-[0_6px_22px_-4px_rgba(15,23,42,0.08)] active:scale-[0.99] transition-all cursor-pointer"
-        >
-          <div className="min-w-0">
-            <div className="text-base font-semibold tracking-[-0.01em] text-[#1F2329]">
-              进货入库
-            </div>
-            <div className="mt-1 text-xs text-slate-500">日常补货，自动算成本</div>
-          </div>
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#F5F6F9] text-slate-600 group-hover:bg-[#FFF2F0] group-hover:text-[#D9463B] transition-colors">
-            <ArrowDownLeft className="h-5 w-5" strokeWidth={2} />
-          </div>
-        </button>
+            {/* 次动作：进货入库 */}
+            <button
+              type="button"
+              onClick={() => onStartOrder('IN')}
+              className="surface-card group flex items-center justify-between gap-4 p-5 text-left hover:shadow-[0_6px_22px_-4px_rgba(15,23,42,0.08)] active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-base font-semibold tracking-[-0.01em] text-[#1F2329]">
+                  进货入库
+                </div>
+                <div className="mt-1 text-xs text-slate-500">日常补货，自动算成本</div>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#F5F6F9] text-slate-600 group-hover:bg-[#FFF2F0] group-hover:text-[#D9463B] transition-colors">
+                <ArrowDownLeft className="h-5 w-5" strokeWidth={2} />
+              </div>
+            </button>
 
-        {/* 次动作：库存盘点 */}
-        <button
-          type="button"
-          onClick={() => onStartOrder('ADJUST')}
-          className="surface-card group flex items-center justify-between gap-4 p-5 text-left hover:shadow-[0_6px_22px_-4px_rgba(15,23,42,0.08)] active:scale-[0.99] transition-all cursor-pointer"
-        >
-          <div className="min-w-0">
-            <div className="text-base font-semibold tracking-[-0.01em] text-[#1F2329]">
-              库存盘点
-            </div>
-            <div className="mt-1 text-xs text-slate-500">
-              {isBrandNewShop ? '首次启用先点这里录库存' : '核对实物，校正盈亏'}
-            </div>
-          </div>
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#F5F6F9] text-slate-600 group-hover:bg-[#FFF2F0] group-hover:text-[#D9463B] transition-colors">
-            <SlidersHorizontal className="h-5 w-5" strokeWidth={2} />
-          </div>
-        </button>
+            {/* 次动作：卖货出库 */}
+            <button
+              type="button"
+              onClick={() => onStartOrder('OUT')}
+              className="surface-card group flex items-center justify-between gap-4 p-5 text-left hover:shadow-[0_6px_22px_-4px_rgba(15,23,42,0.08)] active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-base font-semibold tracking-[-0.01em] text-[#1F2329]">
+                  卖货出库
+                </div>
+                <div className="mt-1 text-xs text-slate-500">录好货品后，点这里快速收款</div>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#F5F6F9] text-slate-600 group-hover:bg-[#FFF2F0] group-hover:text-[#D9463B] transition-colors">
+                <ArrowUpRight className="h-5 w-5" strokeWidth={2} />
+              </div>
+            </button>
+          </>
+        ) : (
+          <>
+            {/* 主动作：卖货出库 */}
+            <button
+              type="button"
+              onClick={() => onStartOrder('OUT')}
+              className="group relative flex items-center justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#EA584C] to-[#D9463B] p-5 text-left text-white shadow-[0_10px_24px_-8px_rgba(217,70,59,0.45)] hover:from-[#DF4B3F] hover:to-[#C83A30] active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-base font-semibold tracking-[-0.01em]">卖货出库</div>
+                <div className="mt-1 text-xs text-white/85">选货收款，可打印小票</div>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/18 text-white transition-transform group-hover:translate-x-0.5">
+                <ArrowUpRight className="h-5 w-5" strokeWidth={2.2} />
+              </div>
+            </button>
+
+            {/* 次动作：进货入库 */}
+            <button
+              type="button"
+              onClick={() => onStartOrder('IN')}
+              className="surface-card group flex items-center justify-between gap-4 p-5 text-left hover:shadow-[0_6px_22px_-4px_rgba(15,23,42,0.08)] active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-base font-semibold tracking-[-0.01em] text-[#1F2329]">
+                  进货入库
+                </div>
+                <div className="mt-1 text-xs text-slate-500">日常补货，自动算成本</div>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#F5F6F9] text-slate-600 group-hover:bg-[#FFF2F0] group-hover:text-[#D9463B] transition-colors">
+                <ArrowDownLeft className="h-5 w-5" strokeWidth={2} />
+              </div>
+            </button>
+
+            {/* 次动作：库存盘点 */}
+            <button
+              type="button"
+              onClick={() => onStartOrder('ADJUST')}
+              className="surface-card group flex items-center justify-between gap-4 p-5 text-left hover:shadow-[0_6px_22px_-4px_rgba(15,23,42,0.08)] active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-base font-semibold tracking-[-0.01em] text-[#1F2329]">
+                  库存盘点
+                </div>
+                <div className="mt-1 text-xs text-slate-500">核对实物，校正盈亏</div>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#F5F6F9] text-slate-600 group-hover:bg-[#FFF2F0] group-hover:text-[#D9463B] transition-colors">
+                <SlidersHorizontal className="h-5 w-5" strokeWidth={2} />
+              </div>
+            </button>
+          </>
+        )}
       </section>
 
       {/* 今日收支轻卡片（仅保留今日 3 个核心数字；更多月度/货值指标默认收起，按需展开） */}

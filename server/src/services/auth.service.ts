@@ -16,7 +16,8 @@ interface RateLimitBucket {
   resetAt: number;
 }
 
-const TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+export const SESSION_COOKIE_NAME = 'simplestock_session';
+export const TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_MAX_FAILURES = 10;
 
