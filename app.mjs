@@ -37265,6 +37265,8 @@ var DatabaseManager = class {
         sub_unit TEXT DEFAULT '',
         unit_ratio REAL DEFAULT 1,
         price_by_sub_unit INTEGER NOT NULL DEFAULT 0,
+        cost_price_by_sub_unit INTEGER NOT NULL DEFAULT 0,
+        wholesale_price_by_sub_unit INTEGER NOT NULL DEFAULT 0,
         cost_price REAL NOT NULL DEFAULT 0,
         sale_price REAL NOT NULL DEFAULT 0,
         wholesale_price REAL NOT NULL DEFAULT 0,
@@ -37345,6 +37347,12 @@ var DatabaseManager = class {
     this.ensureColumn("items", "sub_unit", "TEXT DEFAULT ''");
     this.ensureColumn("items", "unit_ratio", "REAL DEFAULT 1");
     this.ensureColumn("items", "price_by_sub_unit", "INTEGER NOT NULL DEFAULT 0");
+    if (this.ensureColumn("items", "cost_price_by_sub_unit", "INTEGER NOT NULL DEFAULT 0")) {
+      db.exec("UPDATE items SET cost_price_by_sub_unit = price_by_sub_unit");
+    }
+    if (this.ensureColumn("items", "wholesale_price_by_sub_unit", "INTEGER NOT NULL DEFAULT 0")) {
+      db.exec("UPDATE items SET wholesale_price_by_sub_unit = price_by_sub_unit");
+    }
     this.ensureColumn("stock_movements", "price_unit", "TEXT DEFAULT ''");
     this.ensureColumn("stock_movements", "price_ratio", "REAL NOT NULL DEFAULT 1");
     this.ensureColumn("items", "pinyin_full", "TEXT DEFAULT ''");
@@ -37376,7 +37384,9 @@ var DatabaseManager = class {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all();
     if (!cols.some((c) => c.name === column)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      return true;
     }
+    return false;
   }
   /**
    * 生成一致的 SQLite 快照（VACUUM INTO）防止 WAL 未刷盘导致损坏
@@ -57292,9 +57302,10 @@ var ItemRepository = class {
       `
         INSERT INTO items (
           sku_code, name, pinyin_full, pinyin_initials, category, spec,
-          unit, sub_unit, unit_ratio, price_by_sub_unit, cost_price, sale_price, wholesale_price,
+          unit, sub_unit, unit_ratio, price_by_sub_unit, cost_price_by_sub_unit, wholesale_price_by_sub_unit,
+          cost_price, sale_price, wholesale_price,
           current_qty, min_stock, location_id, note
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
       `
     ).run(
       record2.sku_code,
@@ -57307,6 +57318,8 @@ var ItemRepository = class {
       record2.sub_unit,
       record2.unit_ratio,
       record2.price_by_sub_unit,
+      record2.cost_price_by_sub_unit,
+      record2.wholesale_price_by_sub_unit,
       record2.cost_price,
       record2.sale_price,
       record2.wholesale_price,
@@ -57334,6 +57347,8 @@ var ItemRepository = class {
         sub_unit = ?,
         unit_ratio = ?,
         price_by_sub_unit = ?,
+        cost_price_by_sub_unit = ?,
+        wholesale_price_by_sub_unit = ?,
         cost_price = ?,
         sale_price = ?,
         wholesale_price = ?,
@@ -57355,6 +57370,8 @@ var ItemRepository = class {
       patch.sub_unit !== void 0 ? patch.sub_unit : existing.sub_unit,
       patch.unit_ratio !== void 0 ? patch.unit_ratio : existing.unit_ratio,
       patch.price_by_sub_unit !== void 0 ? patch.price_by_sub_unit : existing.price_by_sub_unit,
+      patch.cost_price_by_sub_unit !== void 0 ? patch.cost_price_by_sub_unit : existing.cost_price_by_sub_unit,
+      patch.wholesale_price_by_sub_unit !== void 0 ? patch.wholesale_price_by_sub_unit : existing.wholesale_price_by_sub_unit,
       patch.cost_price !== void 0 ? patch.cost_price : existing.cost_price,
       patch.sale_price !== void 0 ? patch.sale_price : existing.sale_price,
       patch.wholesale_price !== void 0 ? patch.wholesale_price : existing.wholesale_price,
@@ -57821,7 +57838,7 @@ var OrderRepository = class {
           COALESCE(SUM(current_qty), 0) AS total_qty,
           COALESCE(ROUND(SUM(
             CASE WHEN current_qty > 0
-            THEN current_qty * cost_price * (CASE WHEN price_by_sub_unit = 1 AND sub_unit != '' AND unit_ratio > 0 THEN unit_ratio ELSE 1 END)
+            THEN current_qty * cost_price * (CASE WHEN cost_price_by_sub_unit = 1 AND sub_unit != '' AND unit_ratio > 0 THEN unit_ratio ELSE 1 END)
             ELSE 0 END
           ), 2), 0) AS total_stock_value,
           SUM(CASE WHEN current_qty <= 0 THEN 1 ELSE 0 END) AS out_of_stock_count,
@@ -82729,14 +82746,19 @@ function round2(n) {
 function round4(n) {
   return Math.round((n + Number.EPSILON) * 1e4) / 1e4;
 }
-function getItemPricingMeta(item) {
+function getItemUnitPricing(item, bySubFlag) {
   const cleanSub = (item.sub_unit ?? "").trim();
-  const isBySubUnit = item.price_by_sub_unit === 1 && cleanSub.length > 0 && item.unit_ratio > 0;
+  const isBySubUnit = bySubFlag === 1 && cleanSub.length > 0 && item.unit_ratio > 0;
   return {
     priceUnit: isBySubUnit ? cleanSub : item.unit,
     priceRatio: isBySubUnit ? item.unit_ratio : 1,
     isBySubUnit
   };
+}
+function getOrderLinePricing(item, orderType, overrideBySub) {
+  const defaultFlag = orderType === "OUT" ? item.price_by_sub_unit : item.cost_price_by_sub_unit;
+  const flag = overrideBySub === 0 || overrideBySub === 1 ? overrideBySub : defaultFlag;
+  return getItemUnitPricing(item, flag);
 }
 var StockService = class {
   constructor(dbManager, repos) {
@@ -82797,7 +82819,10 @@ var StockService = class {
       }
       const cleanSubUnit = (input2.sub_unit ?? "").trim();
       const safeRatio = input2.unit_ratio && input2.unit_ratio > 0 ? input2.unit_ratio : 1;
-      const priceBySubUnit = input2.price_by_sub_unit === 1 && cleanSubUnit.length > 0 ? 1 : 0;
+      const hasSubUnit = cleanSubUnit.length > 0;
+      const priceBySubUnit = input2.price_by_sub_unit === 1 && hasSubUnit ? 1 : 0;
+      const costPriceBySubUnit = (input2.cost_price_by_sub_unit !== void 0 ? input2.cost_price_by_sub_unit : priceBySubUnit) === 1 && hasSubUnit ? 1 : 0;
+      const wholesalePriceBySubUnit = (input2.wholesale_price_by_sub_unit !== void 0 ? input2.wholesale_price_by_sub_unit : priceBySubUnit) === 1 && hasSubUnit ? 1 : 0;
       const py = buildPinyinIndex(name);
       const created = this.repos.items.create({
         sku_code: skuCode,
@@ -82810,6 +82835,8 @@ var StockService = class {
         sub_unit: cleanSubUnit,
         unit_ratio: safeRatio,
         price_by_sub_unit: priceBySubUnit,
+        cost_price_by_sub_unit: costPriceBySubUnit,
+        wholesale_price_by_sub_unit: wholesalePriceBySubUnit,
         cost_price: round2(Math.max(0, input2.cost_price ?? 0)),
         sale_price: round2(Math.max(0, input2.sale_price ?? 0)),
         wholesale_price: round2(Math.max(0, input2.wholesale_price ?? 0)),
@@ -82819,9 +82846,9 @@ var StockService = class {
       });
       const initialQty = round4(input2.initial_qty ?? 0);
       if (initialQty > 0) {
-        const pricing = getItemPricingMeta(created);
+        const costPricing = getItemUnitPricing(created, created.cost_price_by_sub_unit);
         const orderNo = this.repos.orders.getNextOrderNo("ADJUST");
-        const lineAmount = round2(initialQty * pricing.priceRatio * created.cost_price);
+        const lineAmount = round2(initialQty * costPricing.priceRatio * created.cost_price);
         const order2 = this.repos.orders.create({
           order_no: orderNo,
           order_type: "ADJUST",
@@ -82839,8 +82866,8 @@ var StockService = class {
           qty_change: initialQty,
           balance_after: initialQty,
           unit_price: created.cost_price,
-          price_unit: pricing.priceUnit,
-          price_ratio: pricing.priceRatio,
+          price_unit: costPricing.priceUnit,
+          price_ratio: costPricing.priceRatio,
           cost_snapshot: created.cost_price,
           line_amount: lineAmount,
           location_id: created.location_id,
@@ -82880,14 +82907,21 @@ var StockService = class {
     const nextName = input2.name !== void 0 ? input2.name.trim() : existing.name;
     const py = buildPinyinIndex(nextName);
     const nextSubUnit = input2.sub_unit !== void 0 ? input2.sub_unit.trim() : existing.sub_unit;
-    const requestedBySub = input2.price_by_sub_unit !== void 0 ? input2.price_by_sub_unit : existing.price_by_sub_unit;
-    const nextPriceBySub = requestedBySub === 1 && nextSubUnit.length > 0 ? 1 : 0;
+    const hasSubUnit = nextSubUnit.length > 0;
+    const requestedSaleBySub = input2.price_by_sub_unit !== void 0 ? input2.price_by_sub_unit : existing.price_by_sub_unit;
+    const nextPriceBySub = requestedSaleBySub === 1 && hasSubUnit ? 1 : 0;
+    const requestedCostBySub = input2.cost_price_by_sub_unit !== void 0 ? input2.cost_price_by_sub_unit : existing.cost_price_by_sub_unit;
+    const nextCostBySub = requestedCostBySub === 1 && hasSubUnit ? 1 : 0;
+    const requestedWholesaleBySub = input2.wholesale_price_by_sub_unit !== void 0 ? input2.wholesale_price_by_sub_unit : existing.wholesale_price_by_sub_unit;
+    const nextWholesaleBySub = requestedWholesaleBySub === 1 && hasSubUnit ? 1 : 0;
     return this.repos.items.update(id, {
       ...input2,
       name: nextName,
       sku_code: input2.sku_code !== void 0 ? input2.sku_code.trim() : void 0,
       sub_unit: input2.sub_unit !== void 0 ? nextSubUnit : void 0,
       price_by_sub_unit: nextPriceBySub,
+      cost_price_by_sub_unit: nextCostBySub,
+      wholesale_price_by_sub_unit: nextWholesaleBySub,
       pinyin_full: py.pinyin_full,
       pinyin_initials: py.pinyin_initials,
       cost_price: input2.cost_price !== void 0 ? round2(Math.max(0, input2.cost_price)) : void 0,
@@ -82935,25 +82969,33 @@ var StockService = class {
         if (!item || item.is_archived === 1) {
           throw new AppError(404, "ITEM_NOT_FOUND", `\u5546\u54C1 ID ${line.item_id} \u4E0D\u5B58\u5728\u6216\u5DF2\u505C\u7528`);
         }
-        const pricing = getItemPricingMeta(item);
+        const linePricing = getOrderLinePricing(item, input2.order_type, line.price_by_sub_unit);
+        const costPricing = getItemUnitPricing(item, item.cost_price_by_sub_unit);
         if (input2.order_type === "IN") {
           const qty = round4(line.qty ?? 0);
           if (qty <= 0) {
             throw new AppError(400, "INVALID_QTY", `\u5546\u54C1\u300C${item.name}\u300D\u5165\u5E93\u6570\u91CF\u5FC5\u987B\u5927\u4E8E 0`);
           }
-          const unitPrice = round2(Math.max(0, line.unit_price ?? item.cost_price));
+          const defaultInPrice = round2(
+            item.cost_price * (costPricing.priceRatio / linePricing.priceRatio)
+          );
+          const unitPrice = round2(Math.max(0, line.unit_price ?? defaultInPrice));
           const oldQty = item.current_qty;
           const oldCost = item.cost_price;
           const newQty = round4(oldQty + qty);
+          const unitPriceInCostUnit = unitPrice * (linePricing.priceRatio / costPricing.priceRatio);
           let newCost = oldCost;
           if (unitPrice > 0) {
             if (oldQty <= 0) {
-              newCost = round2(unitPrice);
+              newCost = round2(unitPriceInCostUnit);
             } else {
-              newCost = round2((oldQty * oldCost + qty * unitPrice) / (oldQty + qty));
+              newCost = round2((oldQty * oldCost + qty * unitPriceInCostUnit) / (oldQty + qty));
             }
           }
-          const lineAmount = round2(qty * pricing.priceRatio * unitPrice);
+          const lineAmount = round2(qty * linePricing.priceRatio * unitPrice);
+          const costSnapshotInLineUnit = round4(
+            newCost * (costPricing.priceRatio / linePricing.priceRatio)
+          );
           computedTotal = round2(computedTotal + lineAmount);
           const movementLocationId = line.location_id !== void 0 ? line.location_id : item.location_id;
           this.repos.movements.create({
@@ -82963,9 +83005,9 @@ var StockService = class {
             qty_change: qty,
             balance_after: newQty,
             unit_price: unitPrice,
-            price_unit: pricing.priceUnit,
-            price_ratio: pricing.priceRatio,
-            cost_snapshot: newCost,
+            price_unit: linePricing.priceUnit,
+            price_ratio: linePricing.priceRatio,
+            cost_snapshot: costSnapshotInLineUnit,
             line_amount: lineAmount,
             location_id: movementLocationId,
             batch_no: (line.batch_no ?? "").trim(),
@@ -82992,10 +83034,16 @@ var StockService = class {
               }
             );
           }
-          const unitPrice = round2(Math.max(0, line.unit_price ?? item.sale_price));
+          const salePricing = getItemUnitPricing(item, item.price_by_sub_unit);
+          const defaultOutPrice = round2(
+            item.sale_price * (salePricing.priceRatio / linePricing.priceRatio)
+          );
+          const unitPrice = round2(Math.max(0, line.unit_price ?? defaultOutPrice));
           const newQty = round4(Math.max(0, item.current_qty - qty));
-          const costSnapshot = item.cost_price;
-          const lineAmount = round2(qty * pricing.priceRatio * unitPrice);
+          const costSnapshot = round4(
+            item.cost_price * (costPricing.priceRatio / linePricing.priceRatio)
+          );
+          const lineAmount = round2(qty * linePricing.priceRatio * unitPrice);
           computedTotal = round2(computedTotal + lineAmount);
           this.repos.movements.create({
             order_id: order2.id,
@@ -83004,8 +83052,8 @@ var StockService = class {
             qty_change: -qty,
             balance_after: newQty,
             unit_price: unitPrice,
-            price_unit: pricing.priceUnit,
-            price_ratio: pricing.priceRatio,
+            price_unit: linePricing.priceUnit,
+            price_ratio: linePricing.priceRatio,
             cost_snapshot: costSnapshot,
             line_amount: lineAmount,
             location_id: line.location_id !== void 0 ? line.location_id : item.location_id,
@@ -83036,9 +83084,11 @@ var StockService = class {
             );
           }
           const hasCostOverride = line.unit_price !== void 0;
-          const nextCost = hasCostOverride ? round2(Math.max(0, line.unit_price)) : item.cost_price;
-          const unitPrice = nextCost;
-          const lineAmount = round2(Math.abs(qtyChange) * pricing.priceRatio * unitPrice);
+          const nextCostInItemUnit = hasCostOverride ? round2(
+            Math.max(0, line.unit_price) * (linePricing.priceRatio / costPricing.priceRatio)
+          ) : item.cost_price;
+          const unitPrice = hasCostOverride ? round2(Math.max(0, line.unit_price)) : round4(item.cost_price * (costPricing.priceRatio / linePricing.priceRatio));
+          const lineAmount = round2(Math.abs(qtyChange) * linePricing.priceRatio * unitPrice);
           computedTotal = round2(computedTotal + lineAmount);
           this.repos.movements.create({
             order_id: order2.id,
@@ -83047,9 +83097,9 @@ var StockService = class {
             qty_change: qtyChange,
             balance_after: newQty,
             unit_price: unitPrice,
-            price_unit: pricing.priceUnit,
-            price_ratio: pricing.priceRatio,
-            cost_snapshot: nextCost,
+            price_unit: linePricing.priceUnit,
+            price_ratio: linePricing.priceRatio,
+            cost_snapshot: unitPrice,
             line_amount: lineAmount,
             location_id: item.location_id,
             batch_no: (line.batch_no ?? "").trim(),
@@ -83060,7 +83110,7 @@ var StockService = class {
           this.repos.items.updateStockSnapshot(
             item.id,
             newQty,
-            hasCostOverride ? nextCost : void 0
+            hasCostOverride ? nextCostInItemUnit : void 0
           );
         } else if (input2.order_type === "TRANSFER") {
           const targetLocId = line.target_location_id ?? line.location_id;
@@ -83079,8 +83129,8 @@ var StockService = class {
             qty_change: 0,
             balance_after: item.current_qty,
             unit_price: 0,
-            price_unit: pricing.priceUnit,
-            price_ratio: pricing.priceRatio,
+            price_unit: costPricing.priceUnit,
+            price_ratio: costPricing.priceRatio,
             cost_snapshot: item.cost_price,
             line_amount: 0,
             location_id: targetLoc.id,
@@ -83447,9 +83497,12 @@ var ExcelService = class {
   }
   buildItemsExportBuffer(items, hideCost = false) {
     const rows = items.map((item) => {
-      const bySub = item.price_by_sub_unit === 1 && Boolean(item.sub_unit) && item.unit_ratio > 0;
-      const pricingUnit = bySub ? item.sub_unit : item.unit;
-      const pricingRatio = bySub ? item.unit_ratio : 1;
+      const hasSub = Boolean(item.sub_unit) && item.unit_ratio > 0;
+      const saleUnit = item.price_by_sub_unit === 1 && hasSub ? item.sub_unit : item.unit;
+      const wholesaleUnit = item.wholesale_price_by_sub_unit === 1 && hasSub ? item.sub_unit : item.unit;
+      const costBySub = item.cost_price_by_sub_unit === 1 && hasSub;
+      const costUnit = costBySub ? item.sub_unit : item.unit;
+      const costRatio = costBySub ? item.unit_ratio : 1;
       const base = {
         \u5546\u54C1\u7F16\u7801: item.sku_code,
         \u54C1\u540D: item.name,
@@ -83459,14 +83512,13 @@ var ExcelService = class {
         \u5F53\u524D\u5E93\u5B58: item.current_qty,
         \u4E3B\u5355\u4F4D: item.unit,
         \u8F85\u52A9\u6298\u7B97: item.sub_unit && item.unit_ratio > 0 ? `${Number((item.current_qty * item.unit_ratio).toFixed(2))} ${item.sub_unit}` : "",
-        \u8BA1\u4EF7\u5355\u4F4D: pricingUnit,
-        \u9ED8\u8BA4\u552E\u4EF7: item.sale_price,
-        \u6279\u53D1\u4EF7: item.wholesale_price,
+        \u9ED8\u8BA4\u552E\u4EF7: `${item.sale_price} \u5143/${saleUnit}`,
+        \u6279\u53D1\u4EF7: item.wholesale_price > 0 ? `${item.wholesale_price} \u5143/${wholesaleUnit}` : 0,
         \u4F4E\u5E93\u5B58\u9884\u8B66: item.min_stock
       };
       if (!hideCost) {
-        base["\u79FB\u52A8\u52A0\u6743\u6210\u672C"] = item.cost_price;
-        base["\u5E93\u5B58\u8D27\u503C"] = Number((item.current_qty * pricingRatio * item.cost_price).toFixed(2));
+        base["\u79FB\u52A8\u52A0\u6743\u6210\u672C"] = `${item.cost_price} \u5143/${costUnit}`;
+        base["\u5E93\u5B58\u8D27\u503C"] = Number((item.current_qty * costRatio * item.cost_price).toFixed(2));
       }
       base["\u5907\u6CE8"] = item.note;
       base["\u66F4\u65B0\u65F6\u95F4"] = item.updated_at;
@@ -83600,6 +83652,8 @@ var itemCreateSchema = external_exports.object({
   sub_unit: external_exports.string().max(20).optional(),
   unit_ratio: external_exports.number().positive().optional(),
   price_by_sub_unit: external_exports.number().int().min(0).max(1).optional(),
+  cost_price_by_sub_unit: external_exports.number().int().min(0).max(1).optional(),
+  wholesale_price_by_sub_unit: external_exports.number().int().min(0).max(1).optional(),
   cost_price: external_exports.number().min(0).optional(),
   sale_price: external_exports.number().min(0).optional(),
   wholesale_price: external_exports.number().min(0).optional(),
@@ -83617,6 +83671,8 @@ var itemUpdateSchema = external_exports.object({
   sub_unit: external_exports.string().max(20).optional(),
   unit_ratio: external_exports.number().positive().optional(),
   price_by_sub_unit: external_exports.number().int().min(0).max(1).optional(),
+  cost_price_by_sub_unit: external_exports.number().int().min(0).max(1).optional(),
+  wholesale_price_by_sub_unit: external_exports.number().int().min(0).max(1).optional(),
   cost_price: external_exports.number().min(0).optional(),
   sale_price: external_exports.number().min(0).optional(),
   wholesale_price: external_exports.number().min(0).optional(),
@@ -83631,6 +83687,7 @@ var orderLineSchema = external_exports.object({
   actual_qty: external_exports.number().min(0).optional(),
   qty_change: external_exports.number().optional(),
   unit_price: external_exports.number().min(0).optional(),
+  price_by_sub_unit: external_exports.number().int().min(0).max(1).optional(),
   location_id: external_exports.number().int().positive().nullable().optional(),
   target_location_id: external_exports.number().int().positive().nullable().optional(),
   batch_no: external_exports.string().max(60).optional(),
