@@ -517,4 +517,77 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
       144
     );
   });
+
+  it('进价、售价、批发价可独立按箱/按斤计价，跨单位开单自动对齐加权成本与毛利', () => {
+    const statsBefore = repos.orders.getDashboardStats();
+
+    // 1 箱 = 40 斤：进价按箱 (120 元/箱)，售价按斤 (3.8 元/斤)，批发价按箱 (140 元/箱)
+    const item = stockService.createItem({
+      name: '冰糖心苹果',
+      unit: '箱',
+      sub_unit: '斤',
+      unit_ratio: 40,
+      price_by_sub_unit: 1,
+      cost_price_by_sub_unit: 0,
+      wholesale_price_by_sub_unit: 0,
+      cost_price: 120,
+      sale_price: 3.8,
+      wholesale_price: 140,
+      initial_qty: 0,
+    });
+    assert.equal(item.price_by_sub_unit, 1);
+    assert.equal(item.cost_price_by_sub_unit, 0);
+    assert.equal(item.wholesale_price_by_sub_unit, 0);
+
+    // 采购入库 10 箱，按默认进价单位(箱) 120 元/箱 -> 总额 1200，成本 120 元/箱
+    const inBox = stockService.createOrder({
+      order_type: 'IN',
+      lines: [{ item_id: item.id, qty: 10, unit_price: 120 }],
+    });
+    assert.equal(inBox.total_amount, 1200);
+    assert.equal(inBox.movements[0].price_unit, '箱');
+    assert.equal(inBox.movements[0].price_ratio, 1);
+    assert.equal(repos.items.findById(item.id)!.cost_price, 120);
+
+    // 临时按斤采购入库 5 箱，单价 3.5 元/斤 (折合 140 元/箱) -> 总额 5 * 40 * 3.5 = 700
+    // 移动加权成本 (按箱) = (10 * 120 + 5 * 140) / 15 = 126.67 元/箱
+    const inJin = stockService.createOrder({
+      order_type: 'IN',
+      lines: [{ item_id: item.id, qty: 5, unit_price: 3.5, price_by_sub_unit: 1 }],
+    });
+    assert.equal(inJin.total_amount, 700);
+    assert.equal(inJin.movements[0].price_unit, '斤');
+    assert.equal(inJin.movements[0].price_ratio, 40);
+    assert.equal(repos.items.findById(item.id)!.cost_price, 126.67);
+
+    // 销售出库 2 箱，按默认售价单位(斤) 3.8 元/斤 -> 总额 = 2 * 40 * 3.8 = 304
+    // 成本快照折算为元/斤 = 126.67 / 40 = 3.1668 -> 2 * 40 * 3.1668 = 253.34 -> 毛利 = 50.66
+    const outJin = stockService.createOrder({
+      order_type: 'OUT',
+      lines: [{ item_id: item.id, qty: 2, unit_price: 3.8 }],
+    });
+    assert.equal(outJin.total_amount, 304);
+    assert.equal(outJin.movements[0].price_unit, '斤');
+    assert.equal(outJin.movements[0].price_ratio, 40);
+    assert.equal(outJin.movements[0].cost_snapshot, 3.1668);
+
+    // 再按整箱批发价出库 3 箱 (140 元/箱) -> 总额 420，成本 = 3 * 126.67 = 380.01，毛利 = 39.99
+    const outBox = stockService.createOrder({
+      order_type: 'OUT',
+      lines: [{ item_id: item.id, qty: 3, unit_price: 140, price_by_sub_unit: 0 }],
+    });
+    assert.equal(outBox.total_amount, 420);
+    assert.equal(outBox.movements[0].price_unit, '箱');
+    assert.equal(outBox.movements[0].price_ratio, 1);
+    assert.equal(outBox.movements[0].cost_snapshot, 126.67);
+
+    // 剩余 10 箱货值 = 10 * 126.67 = 1266.70，总销售额 = 724，总毛利 = 50.66 + 39.99 = 90.65
+    const statsAfter = repos.orders.getDashboardStats();
+    assert.equal(
+      Number((statsAfter.total_stock_value - statsBefore.total_stock_value).toFixed(2)),
+      1266.7
+    );
+    assert.equal(Number((statsAfter.today_sales - statsBefore.today_sales).toFixed(2)), 724);
+    assert.equal(Number((statsAfter.today_profit - statsBefore.today_profit).toFixed(2)), 90.65);
+  });
 });

@@ -30,16 +30,34 @@ export function round4(n: number): number {
   return Math.round((n + Number.EPSILON) * 10000) / 10000;
 }
 
-export function getItemPricingMeta(
-  item: Pick<Item, 'unit' | 'sub_unit' | 'unit_ratio' | 'price_by_sub_unit'>
+export function getItemUnitPricing(
+  item: Pick<Item, 'unit' | 'sub_unit' | 'unit_ratio'>,
+  bySubFlag: number
 ): { priceUnit: string; priceRatio: number; isBySubUnit: boolean } {
   const cleanSub = (item.sub_unit ?? '').trim();
-  const isBySubUnit = item.price_by_sub_unit === 1 && cleanSub.length > 0 && item.unit_ratio > 0;
+  const isBySubUnit = bySubFlag === 1 && cleanSub.length > 0 && item.unit_ratio > 0;
   return {
     priceUnit: isBySubUnit ? cleanSub : item.unit,
     priceRatio: isBySubUnit ? item.unit_ratio : 1,
     isBySubUnit,
   };
+}
+
+export function getItemPricingMeta(
+  item: Pick<Item, 'unit' | 'sub_unit' | 'unit_ratio' | 'price_by_sub_unit'>
+): { priceUnit: string; priceRatio: number; isBySubUnit: boolean } {
+  return getItemUnitPricing(item, item.price_by_sub_unit);
+}
+
+export function getOrderLinePricing(
+  item: Pick<Item, 'unit' | 'sub_unit' | 'unit_ratio' | 'price_by_sub_unit' | 'cost_price_by_sub_unit'>,
+  orderType: OrderType,
+  overrideBySub?: number
+): { priceUnit: string; priceRatio: number; isBySubUnit: boolean } {
+  const defaultFlag =
+    orderType === 'OUT' ? item.price_by_sub_unit : item.cost_price_by_sub_unit;
+  const flag = overrideBySub === 0 || overrideBySub === 1 ? overrideBySub : defaultFlag;
+  return getItemUnitPricing(item, flag);
 }
 
 export interface CreateItemServiceInput {
@@ -51,6 +69,8 @@ export interface CreateItemServiceInput {
   sub_unit?: string;
   unit_ratio?: number;
   price_by_sub_unit?: number;
+  cost_price_by_sub_unit?: number;
+  wholesale_price_by_sub_unit?: number;
   cost_price?: number;
   sale_price?: number;
   wholesale_price?: number;
@@ -69,6 +89,8 @@ export interface UpdateItemServiceInput {
   sub_unit?: string;
   unit_ratio?: number;
   price_by_sub_unit?: number;
+  cost_price_by_sub_unit?: number;
+  wholesale_price_by_sub_unit?: number;
   cost_price?: number;
   sale_price?: number;
   wholesale_price?: number;
@@ -84,6 +106,7 @@ export interface CreateOrderLineInput {
   actual_qty?: number;
   qty_change?: number;
   unit_price?: number;
+  price_by_sub_unit?: number;
   location_id?: number | null;
   target_location_id?: number | null;
   batch_no?: string;
@@ -180,7 +203,20 @@ export class StockService {
 
       const cleanSubUnit = (input.sub_unit ?? '').trim();
       const safeRatio = input.unit_ratio && input.unit_ratio > 0 ? input.unit_ratio : 1;
-      const priceBySubUnit = input.price_by_sub_unit === 1 && cleanSubUnit.length > 0 ? 1 : 0;
+      const hasSubUnit = cleanSubUnit.length > 0;
+      const priceBySubUnit = input.price_by_sub_unit === 1 && hasSubUnit ? 1 : 0;
+      const costPriceBySubUnit =
+        (input.cost_price_by_sub_unit !== undefined
+          ? input.cost_price_by_sub_unit
+          : priceBySubUnit) === 1 && hasSubUnit
+          ? 1
+          : 0;
+      const wholesalePriceBySubUnit =
+        (input.wholesale_price_by_sub_unit !== undefined
+          ? input.wholesale_price_by_sub_unit
+          : priceBySubUnit) === 1 && hasSubUnit
+          ? 1
+          : 0;
 
       const py = buildPinyinIndex(name);
       const created = this.repos.items.create({
@@ -194,6 +230,8 @@ export class StockService {
         sub_unit: cleanSubUnit,
         unit_ratio: safeRatio,
         price_by_sub_unit: priceBySubUnit,
+        cost_price_by_sub_unit: costPriceBySubUnit,
+        wholesale_price_by_sub_unit: wholesalePriceBySubUnit,
         cost_price: round2(Math.max(0, input.cost_price ?? 0)),
         sale_price: round2(Math.max(0, input.sale_price ?? 0)),
         wholesale_price: round2(Math.max(0, input.wholesale_price ?? 0)),
@@ -205,9 +243,9 @@ export class StockService {
       const initialQty = round4(input.initial_qty ?? 0);
       if (initialQty > 0) {
         // 期初库存必须走盘点调整单据与流水事务，严禁直接覆盖或混入采购入库单
-        const pricing = getItemPricingMeta(created);
+        const costPricing = getItemUnitPricing(created, created.cost_price_by_sub_unit);
         const orderNo = this.repos.orders.getNextOrderNo('ADJUST');
-        const lineAmount = round2(initialQty * pricing.priceRatio * created.cost_price);
+        const lineAmount = round2(initialQty * costPricing.priceRatio * created.cost_price);
         const order = this.repos.orders.create({
           order_no: orderNo,
           order_type: 'ADJUST',
@@ -225,8 +263,8 @@ export class StockService {
           qty_change: initialQty,
           balance_after: initialQty,
           unit_price: created.cost_price,
-          price_unit: pricing.priceUnit,
-          price_ratio: pricing.priceRatio,
+          price_unit: costPricing.priceUnit,
+          price_ratio: costPricing.priceRatio,
           cost_snapshot: created.cost_price,
           line_amount: lineAmount,
           location_id: created.location_id,
@@ -272,9 +310,20 @@ export class StockService {
     const py = buildPinyinIndex(nextName);
     const nextSubUnit =
       input.sub_unit !== undefined ? input.sub_unit.trim() : existing.sub_unit;
-    const requestedBySub =
+    const hasSubUnit = nextSubUnit.length > 0;
+    const requestedSaleBySub =
       input.price_by_sub_unit !== undefined ? input.price_by_sub_unit : existing.price_by_sub_unit;
-    const nextPriceBySub = requestedBySub === 1 && nextSubUnit.length > 0 ? 1 : 0;
+    const nextPriceBySub = requestedSaleBySub === 1 && hasSubUnit ? 1 : 0;
+    const requestedCostBySub =
+      input.cost_price_by_sub_unit !== undefined
+        ? input.cost_price_by_sub_unit
+        : existing.cost_price_by_sub_unit;
+    const nextCostBySub = requestedCostBySub === 1 && hasSubUnit ? 1 : 0;
+    const requestedWholesaleBySub =
+      input.wholesale_price_by_sub_unit !== undefined
+        ? input.wholesale_price_by_sub_unit
+        : existing.wholesale_price_by_sub_unit;
+    const nextWholesaleBySub = requestedWholesaleBySub === 1 && hasSubUnit ? 1 : 0;
 
     return this.repos.items.update(id, {
       ...input,
@@ -282,6 +331,8 @@ export class StockService {
       sku_code: input.sku_code !== undefined ? input.sku_code.trim() : undefined,
       sub_unit: input.sub_unit !== undefined ? nextSubUnit : undefined,
       price_by_sub_unit: nextPriceBySub,
+      cost_price_by_sub_unit: nextCostBySub,
+      wholesale_price_by_sub_unit: nextWholesaleBySub,
       pinyin_full: py.pinyin_full,
       pinyin_initials: py.pinyin_initials,
       cost_price:
@@ -344,29 +395,37 @@ export class StockService {
           throw new AppError(404, 'ITEM_NOT_FOUND', `商品 ID ${line.item_id} 不存在或已停用`);
         }
 
-        const pricing = getItemPricingMeta(item);
+        const linePricing = getOrderLinePricing(item, input.order_type, line.price_by_sub_unit);
+        const costPricing = getItemUnitPricing(item, item.cost_price_by_sub_unit);
 
         if (input.order_type === 'IN') {
           const qty = round4(line.qty ?? 0);
           if (qty <= 0) {
             throw new AppError(400, 'INVALID_QTY', `商品「${item.name}」入库数量必须大于 0`);
           }
-          const unitPrice = round2(Math.max(0, line.unit_price ?? item.cost_price));
+          const defaultInPrice = round2(
+            item.cost_price * (costPricing.priceRatio / linePricing.priceRatio)
+          );
+          const unitPrice = round2(Math.max(0, line.unit_price ?? defaultInPrice));
           const oldQty = item.current_qty;
           const oldCost = item.cost_price;
           const newQty = round4(oldQty + qty);
 
-          // 移动加权成本计算规则（按计价单位核算时换算系数在分子分母中自动消去，精度完全一致）
+          // 移动加权成本统一折算至商品进价单位后加权平均，跨单位进货（如平时按箱、本次按斤）依然完全精确
+          const unitPriceInCostUnit = unitPrice * (linePricing.priceRatio / costPricing.priceRatio);
           let newCost = oldCost;
           if (unitPrice > 0) {
             if (oldQty <= 0) {
-              newCost = round2(unitPrice);
+              newCost = round2(unitPriceInCostUnit);
             } else {
-              newCost = round2((oldQty * oldCost + qty * unitPrice) / (oldQty + qty));
+              newCost = round2((oldQty * oldCost + qty * unitPriceInCostUnit) / (oldQty + qty));
             }
           }
 
-          const lineAmount = round2(qty * pricing.priceRatio * unitPrice);
+          const lineAmount = round2(qty * linePricing.priceRatio * unitPrice);
+          const costSnapshotInLineUnit = round4(
+            newCost * (costPricing.priceRatio / linePricing.priceRatio)
+          );
           computedTotal = round2(computedTotal + lineAmount);
 
           const movementLocationId =
@@ -379,9 +438,9 @@ export class StockService {
             qty_change: qty,
             balance_after: newQty,
             unit_price: unitPrice,
-            price_unit: pricing.priceUnit,
-            price_ratio: pricing.priceRatio,
-            cost_snapshot: newCost,
+            price_unit: linePricing.priceUnit,
+            price_ratio: linePricing.priceRatio,
+            cost_snapshot: costSnapshotInLineUnit,
             line_amount: lineAmount,
             location_id: movementLocationId,
             batch_no: (line.batch_no ?? '').trim(),
@@ -410,10 +469,17 @@ export class StockService {
             );
           }
 
-          const unitPrice = round2(Math.max(0, line.unit_price ?? item.sale_price));
+          const salePricing = getItemUnitPricing(item, item.price_by_sub_unit);
+          const defaultOutPrice = round2(
+            item.sale_price * (salePricing.priceRatio / linePricing.priceRatio)
+          );
+          const unitPrice = round2(Math.max(0, line.unit_price ?? defaultOutPrice));
           const newQty = round4(Math.max(0, item.current_qty - qty));
-          const costSnapshot = item.cost_price; // 历史毛利核算快照
-          const lineAmount = round2(qty * pricing.priceRatio * unitPrice);
+          // 将当前加权成本折算至本次出库单的计价单位，确保毛利核算 (unit_price - cost_snapshot) * qty * price_ratio 绝对精确
+          const costSnapshot = round4(
+            item.cost_price * (costPricing.priceRatio / linePricing.priceRatio)
+          );
+          const lineAmount = round2(qty * linePricing.priceRatio * unitPrice);
           computedTotal = round2(computedTotal + lineAmount);
 
           this.repos.movements.create({
@@ -423,8 +489,8 @@ export class StockService {
             qty_change: -qty,
             balance_after: newQty,
             unit_price: unitPrice,
-            price_unit: pricing.priceUnit,
-            price_ratio: pricing.priceRatio,
+            price_unit: linePricing.priceUnit,
+            price_ratio: linePricing.priceRatio,
             cost_snapshot: costSnapshot,
             line_amount: lineAmount,
             location_id: line.location_id !== undefined ? line.location_id : item.location_id,
@@ -458,11 +524,15 @@ export class StockService {
           }
 
           const hasCostOverride = line.unit_price !== undefined;
-          const nextCost = hasCostOverride
-            ? round2(Math.max(0, line.unit_price!))
+          const nextCostInItemUnit = hasCostOverride
+            ? round2(
+                Math.max(0, line.unit_price!) * (linePricing.priceRatio / costPricing.priceRatio)
+              )
             : item.cost_price;
-          const unitPrice = nextCost;
-          const lineAmount = round2(Math.abs(qtyChange) * pricing.priceRatio * unitPrice);
+          const unitPrice = hasCostOverride
+            ? round2(Math.max(0, line.unit_price!))
+            : round4(item.cost_price * (costPricing.priceRatio / linePricing.priceRatio));
+          const lineAmount = round2(Math.abs(qtyChange) * linePricing.priceRatio * unitPrice);
           computedTotal = round2(computedTotal + lineAmount);
 
           this.repos.movements.create({
@@ -472,9 +542,9 @@ export class StockService {
             qty_change: qtyChange,
             balance_after: newQty,
             unit_price: unitPrice,
-            price_unit: pricing.priceUnit,
-            price_ratio: pricing.priceRatio,
-            cost_snapshot: nextCost,
+            price_unit: linePricing.priceUnit,
+            price_ratio: linePricing.priceRatio,
+            cost_snapshot: unitPrice,
             line_amount: lineAmount,
             location_id: item.location_id,
             batch_no: (line.batch_no ?? '').trim(),
@@ -488,7 +558,7 @@ export class StockService {
           this.repos.items.updateStockSnapshot(
             item.id,
             newQty,
-            hasCostOverride ? nextCost : undefined
+            hasCostOverride ? nextCostInItemUnit : undefined
           );
         } else if (input.order_type === 'TRANSFER') {
           const targetLocId = line.target_location_id ?? line.location_id;
@@ -508,8 +578,8 @@ export class StockService {
             qty_change: 0,
             balance_after: item.current_qty,
             unit_price: 0,
-            price_unit: pricing.priceUnit,
-            price_ratio: pricing.priceRatio,
+            price_unit: costPricing.priceUnit,
+            price_ratio: costPricing.priceRatio,
             cost_snapshot: item.cost_price,
             line_amount: 0,
             location_id: targetLoc.id,

@@ -187,7 +187,7 @@ export class OrderRepository {
           COALESCE(SUM(current_qty), 0) AS total_qty,
           COALESCE(ROUND(SUM(
             CASE WHEN current_qty > 0
-            THEN current_qty * cost_price * (CASE WHEN price_by_sub_unit = 1 AND sub_unit != '' AND unit_ratio > 0 THEN unit_ratio ELSE 1 END)
+            THEN current_qty * cost_price * (CASE WHEN cost_price_by_sub_unit = 1 AND sub_unit != '' AND unit_ratio > 0 THEN unit_ratio ELSE 1 END)
             ELSE 0 END
           ), 2), 0) AS total_stock_value,
           SUM(CASE WHEN current_qty <= 0 THEN 1 ELSE 0 END) AS out_of_stock_count,

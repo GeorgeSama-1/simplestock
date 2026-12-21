@@ -116,6 +116,8 @@ export class DatabaseManager {
         sub_unit TEXT DEFAULT '',
         unit_ratio REAL DEFAULT 1,
         price_by_sub_unit INTEGER NOT NULL DEFAULT 0,
+        cost_price_by_sub_unit INTEGER NOT NULL DEFAULT 0,
+        wholesale_price_by_sub_unit INTEGER NOT NULL DEFAULT 0,
         cost_price REAL NOT NULL DEFAULT 0,
         sale_price REAL NOT NULL DEFAULT 0,
         wholesale_price REAL NOT NULL DEFAULT 0,
@@ -198,6 +200,12 @@ export class DatabaseManager {
     this.ensureColumn('items', 'sub_unit', "TEXT DEFAULT ''");
     this.ensureColumn('items', 'unit_ratio', 'REAL DEFAULT 1');
     this.ensureColumn('items', 'price_by_sub_unit', 'INTEGER NOT NULL DEFAULT 0');
+    if (this.ensureColumn('items', 'cost_price_by_sub_unit', 'INTEGER NOT NULL DEFAULT 0')) {
+      db.exec('UPDATE items SET cost_price_by_sub_unit = price_by_sub_unit');
+    }
+    if (this.ensureColumn('items', 'wholesale_price_by_sub_unit', 'INTEGER NOT NULL DEFAULT 0')) {
+      db.exec('UPDATE items SET wholesale_price_by_sub_unit = price_by_sub_unit');
+    }
     this.ensureColumn('stock_movements', 'price_unit', "TEXT DEFAULT ''");
     this.ensureColumn('stock_movements', 'price_ratio', 'REAL NOT NULL DEFAULT 1');
     this.ensureColumn('items', 'pinyin_full', "TEXT DEFAULT ''");
@@ -229,12 +237,14 @@ export class DatabaseManager {
     }
   }
 
-  private ensureColumn(table: string, column: string, definition: string): void {
+  private ensureColumn(table: string, column: string, definition: string): boolean {
     const db = this.getConnection();
     const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === column)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      return true;
     }
+    return false;
   }
 
   /**

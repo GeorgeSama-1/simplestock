@@ -29,10 +29,54 @@ export function formatSubUnit(item: Pick<Item, 'current_qty' | 'sub_unit' | 'uni
   return `${formatNumber(subQty)} ${item.sub_unit}`;
 }
 
+export type PriceKind = 'sale' | 'cost' | 'wholesale';
+
+export function hasSubUnitConversion(item: Pick<Item, 'sub_unit' | 'unit_ratio'>): boolean {
+  return Boolean(item.sub_unit?.trim()) && item.unit_ratio > 0;
+}
+
+export function isPriceKindBySubUnit(
+  item: Pick<
+    Item,
+    'sub_unit' | 'unit_ratio' | 'price_by_sub_unit' | 'cost_price_by_sub_unit' | 'wholesale_price_by_sub_unit'
+  >,
+  kind: PriceKind
+): boolean {
+  if (!hasSubUnitConversion(item)) return false;
+  if (kind === 'cost') return item.cost_price_by_sub_unit === 1;
+  if (kind === 'wholesale') return item.wholesale_price_by_sub_unit === 1;
+  return item.price_by_sub_unit === 1;
+}
+
+export function getPriceKindUnit(
+  item: Pick<
+    Item,
+    | 'unit'
+    | 'sub_unit'
+    | 'unit_ratio'
+    | 'price_by_sub_unit'
+    | 'cost_price_by_sub_unit'
+    | 'wholesale_price_by_sub_unit'
+  >,
+  kind: PriceKind
+): string {
+  return isPriceKindBySubUnit(item, kind) ? item.sub_unit.trim() : item.unit;
+}
+
+export function getPriceKindRatio(
+  item: Pick<
+    Item,
+    'sub_unit' | 'unit_ratio' | 'price_by_sub_unit' | 'cost_price_by_sub_unit' | 'wholesale_price_by_sub_unit'
+  >,
+  kind: PriceKind
+): number {
+  return isPriceKindBySubUnit(item, kind) ? item.unit_ratio : 1;
+}
+
 export function isPricedBySubUnit(
   item: Pick<Item, 'sub_unit' | 'unit_ratio' | 'price_by_sub_unit'>
 ): boolean {
-  return item.price_by_sub_unit === 1 && Boolean(item.sub_unit?.trim()) && item.unit_ratio > 0;
+  return item.price_by_sub_unit === 1 && hasSubUnitConversion(item);
 }
 
 export function getPricingUnit(
@@ -118,4 +162,21 @@ export function calcMarginPercent(salePrice: number, costPrice: number): string 
   if (salePrice <= 0) return '0.0%';
   const margin = ((salePrice - costPrice) / salePrice) * 100;
   return `${margin.toFixed(1)}%`;
+}
+
+export function calcItemMarginPercent(
+  item: Pick<
+    Item,
+    | 'sale_price'
+    | 'cost_price'
+    | 'sub_unit'
+    | 'unit_ratio'
+    | 'price_by_sub_unit'
+    | 'cost_price_by_sub_unit'
+    | 'wholesale_price_by_sub_unit'
+  >
+): string {
+  const salePerMain = item.sale_price * getPriceKindRatio(item, 'sale');
+  const costPerMain = item.cost_price * getPriceKindRatio(item, 'cost');
+  return calcMarginPercent(salePerMain, costPerMain);
 }

@@ -11,15 +11,16 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import type { Item, Location, StockMovement } from '../types';
 import {
-  calcMarginPercent,
+  calcItemMarginPercent,
   formatDateTime,
   formatMoney,
   formatNumber,
   formatSubUnit,
   getMovementPricing,
-  getPricingRatio,
-  getPricingUnit,
-  isPricedBySubUnit,
+  getPriceKindRatio,
+  getPriceKindUnit,
+  hasSubUnitConversion,
+  isPriceKindBySubUnit,
 } from '../utils/format';
 import { appToast } from './AppToast';
 import { OrderTypeBadge, StockStatusBadge } from './StatusBadge';
@@ -54,7 +55,10 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
   const [unit, setUnit] = useState('');
   const [subUnit, setSubUnit] = useState('');
   const [unitRatio, setUnitRatio] = useState('1');
-  const [priceBySubUnit, setPriceBySubUnit] = useState(false);
+  const [enableConversion, setEnableConversion] = useState(false);
+  const [saleBySub, setSaleBySub] = useState(false);
+  const [costBySub, setCostBySub] = useState(false);
+  const [wholesaleBySub, setWholesaleBySub] = useState(false);
   const [costPrice, setCostPrice] = useState('0');
   const [salePrice, setSalePrice] = useState('0');
   const [wholesalePrice, setWholesalePrice] = useState('0');
@@ -69,6 +73,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
   const [quickMode, setQuickMode] = useState<'IN' | 'OUT' | 'ADJUST' | null>(null);
   const [quickQty, setQuickQty] = useState('');
   const [quickPrice, setQuickPrice] = useState('');
+  const [quickPriceBySub, setQuickPriceBySub] = useState(false);
   const [quickNote, setQuickNote] = useState('');
   const [quickSubmitting, setQuickSubmitting] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
@@ -81,6 +86,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
     try {
       const res = await api.getItemDetail(id);
       const it = res.data;
+      const hasSub = Boolean(it.sub_unit?.trim()) && it.unit_ratio > 0;
       setItem(it);
       setMovements(res.movements);
       setName(it.name);
@@ -90,7 +96,10 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
       setUnit(it.unit);
       setSubUnit(it.sub_unit);
       setUnitRatio(String(it.unit_ratio || 1));
-      setPriceBySubUnit(it.price_by_sub_unit === 1 && Boolean(it.sub_unit));
+      setEnableConversion(hasSub);
+      setSaleBySub(hasSub && it.price_by_sub_unit === 1);
+      setCostBySub(hasSub && it.cost_price_by_sub_unit === 1);
+      setWholesaleBySub(hasSub && it.wholesale_price_by_sub_unit === 1);
       setCostPrice(String(it.cost_price));
       setSalePrice(String(it.sale_price));
       setWholesalePrice(String(it.wholesale_price));
@@ -126,15 +135,30 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
 
   if (itemId === null) return null;
 
-  const editPriceUnit = priceBySubUnit && subUnit.trim() ? subUnit.trim() : unit.trim() || '箱';
+  const mainUnitLabel = unit.trim() || '箱';
+  const subUnitLabel = subUnit.trim() || '斤';
+  const ratioNum = Number(unitRatio) || 0;
+  const hasValidConversion = enableConversion && Boolean(subUnit.trim()) && ratioNum > 0;
+  const saleUnitLabel = hasValidConversion && saleBySub ? subUnitLabel : mainUnitLabel;
+  const wholesaleUnitLabel = hasValidConversion && wholesaleBySub ? subUnitLabel : mainUnitLabel;
+  const costUnitLabel = hasValidConversion && costBySub ? subUnitLabel : mainUnitLabel;
+
+  const formatConvertedHint = (rawVal: string, isBySub: boolean): string | null => {
+    const n = Number(rawVal);
+    if (!hasValidConversion || !n || n <= 0) return null;
+    if (isBySub) {
+      return `≈ ¥${(n * ratioNum).toFixed(2)}/${mainUnitLabel}`;
+    }
+    return `≈ ¥${(n / ratioNum).toFixed(2)}/${subUnitLabel}`;
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!item) return;
-    const cleanSubUnit = subUnit.trim();
-    const parsedRatio = Number(unitRatio);
-    if (priceBySubUnit && (!cleanSubUnit || !parsedRatio || parsedRatio <= 0)) {
-      setFeedback({ type: 'err', text: '按辅助单位计价时，请填写计价单位和每箱/袋的换算数量' });
+    const cleanSubUnit = enableConversion ? subUnit.trim() : '';
+    const parsedRatio = enableConversion ? Number(unitRatio) : 1;
+    if (enableConversion && (!cleanSubUnit || !parsedRatio || parsedRatio <= 0)) {
+      setFeedback({ type: 'err', text: '请填写换算单位（如：斤）和每箱/袋的固定换算数量' });
       return;
     }
     setSaving(true);
@@ -145,10 +169,12 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
         sku_code: skuCode.trim(),
         category: category.trim(),
         spec: spec.trim(),
-        unit: unit.trim() || '箱',
+        unit: mainUnitLabel,
         sub_unit: cleanSubUnit,
         unit_ratio: parsedRatio > 0 ? parsedRatio : 1,
-        price_by_sub_unit: priceBySubUnit && cleanSubUnit ? 1 : 0,
+        price_by_sub_unit: cleanSubUnit && saleBySub ? 1 : 0,
+        cost_price_by_sub_unit: cleanSubUnit && costBySub ? 1 : 0,
+        wholesale_price_by_sub_unit: cleanSubUnit && wholesaleBySub ? 1 : 0,
         cost_price: privacyMode ? item.cost_price : Number(costPrice) || 0,
         sale_price: Number(salePrice) || 0,
         wholesale_price: Number(wholesalePrice) || 0,
@@ -176,8 +202,25 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
     setQuickPrice(
       mode === 'IN' ? String(item.cost_price) : mode === 'OUT' ? String(item.sale_price) : ''
     );
+    setQuickPriceBySub(
+      mode === 'IN'
+        ? isPriceKindBySubUnit(item, 'cost')
+        : mode === 'OUT'
+        ? isPriceKindBySubUnit(item, 'sale')
+        : false
+    );
     setQuickNote('');
     setFeedback(null);
+  };
+
+  const toggleQuickPriceUnit = (nextBySub: boolean) => {
+    if (!item || !hasSubUnitConversion(item) || nextBySub === quickPriceBySub) return;
+    const current = Number(quickPrice);
+    setQuickPriceBySub(nextBySub);
+    if (!Number.isNaN(current) && current > 0) {
+      const converted = nextBySub ? current / item.unit_ratio : current * item.unit_ratio;
+      setQuickPrice(String(Math.round(converted * 100) / 100));
+    }
   };
 
   const handleQuickSubmit = async (e: React.FormEvent) => {
@@ -209,6 +252,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                 item_id: item.id,
                 qty: Number(quickQty),
                 unit_price: Number(quickPrice) || 0,
+                price_by_sub_unit: hasSubUnitConversion(item) && quickPriceBySub ? 1 : 0,
                 note: quickNote.trim(),
               },
             ],
@@ -350,16 +394,16 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                   <div className="mt-1 font-mono tabular-nums text-base font-semibold text-[#111318]">
                     {formatMoney(item.sale_price)}
                     <span className="text-[11px] font-normal text-slate-400">
-                      /{getPricingUnit(item)}
+                      /{getPriceKindUnit(item, 'sale')}
                     </span>
                   </div>
-                  {isPricedBySubUnit(item) ? (
+                  {isPriceKindBySubUnit(item, 'sale') ? (
                     <div className="font-mono tabular-nums text-[11px] text-slate-400">
-                      ≈ {formatMoney(item.sale_price * getPricingRatio(item))}/{item.unit}
+                      ≈ {formatMoney(item.sale_price * getPriceKindRatio(item, 'sale'))}/{item.unit}
                     </div>
                   ) : item.wholesale_price > 0 ? (
                     <div className="font-mono tabular-nums text-[11px] text-slate-400">
-                      批 {formatMoney(item.wholesale_price)}
+                      批 {formatMoney(item.wholesale_price)}/{getPriceKindUnit(item, 'wholesale')}
                     </div>
                   ) : null}
                 </div>
@@ -369,15 +413,20 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                     {formatMoney(item.cost_price, privacyMode)}
                     {!privacyMode && (
                       <span className="text-[11px] font-normal text-slate-400">
-                        /{getPricingUnit(item)}
+                        /{getPriceKindUnit(item, 'cost')}
                       </span>
                     )}
                   </div>
+                  {!privacyMode && isPriceKindBySubUnit(item, 'cost') && (
+                    <div className="font-mono tabular-nums text-[11px] text-slate-400">
+                      ≈ {formatMoney(item.cost_price * getPriceKindRatio(item, 'cost'))}/{item.unit}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500">参考毛利率</div>
                   <div className="mt-1 font-mono tabular-nums text-base font-semibold text-emerald-700">
-                    {privacyMode ? '••••' : calcMarginPercent(item.sale_price, item.cost_price)}
+                    {privacyMode ? '••••' : calcItemMarginPercent(item)}
                   </div>
                 </div>
               </div>
@@ -457,9 +506,38 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                       </div>
                       {quickMode !== 'ADJUST' ? (
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                            成交单价 (¥/{getPricingUnit(item)})
-                          </label>
+                          <div className="flex items-center justify-between gap-1 mb-1">
+                            <label className="text-[11px] font-medium text-slate-600">
+                              成交单价{' '}
+                              {!hasSubUnitConversion(item) && `(¥/${item.unit})`}
+                            </label>
+                            {hasSubUnitConversion(item) && (
+                              <div className="inline-flex rounded-md bg-white p-0.5 text-[10px] ring-1 ring-inset ring-slate-200">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleQuickPriceUnit(false)}
+                                  className={`px-1.5 py-0.5 rounded-[4px] cursor-pointer ${
+                                    !quickPriceBySub
+                                      ? 'bg-[#1F2329] text-white font-semibold'
+                                      : 'text-slate-500'
+                                  }`}
+                                >
+                                  /{item.unit}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleQuickPriceUnit(true)}
+                                  className={`px-1.5 py-0.5 rounded-[4px] cursor-pointer ${
+                                    quickPriceBySub
+                                      ? 'bg-[#D9463B] text-white font-semibold'
+                                      : 'text-slate-500'
+                                  }`}
+                                >
+                                  /{item.sub_unit}
+                                </button>
+                              </div>
+                            )}
+                          </div>
                           <input
                             type="number"
                             step="0.01"
@@ -491,19 +569,26 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                         </div>
                       )}
                     </div>
-                    {quickMode !== 'ADJUST' && isPricedBySubUnit(item) && Number(quickQty) > 0 && (
-                      <div className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-slate-500 ring-1 ring-inset ring-slate-900/6 font-mono tabular-nums">
-                        <span>
-                          {formatNumber(Number(quickQty))} {item.unit} × {formatNumber(item.unit_ratio)} {item.sub_unit} ={' '}
-                          <strong className="text-[#111318]">
-                            {formatNumber(Number(quickQty) * item.unit_ratio)} {item.sub_unit}
-                          </strong>
-                        </span>
-                        <span className="font-semibold text-[#111318]">
-                          小计 {formatMoney((Number(quickQty) || 0) * getPricingRatio(item) * (Number(quickPrice) || 0))}
-                        </span>
-                      </div>
-                    )}
+                    {quickMode !== 'ADJUST' &&
+                      hasSubUnitConversion(item) &&
+                      quickPriceBySub &&
+                      Number(quickQty) > 0 && (
+                        <div className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-slate-500 ring-1 ring-inset ring-slate-900/6 font-mono tabular-nums">
+                          <span>
+                            {formatNumber(Number(quickQty))} {item.unit} ×{' '}
+                            {formatNumber(item.unit_ratio)} {item.sub_unit} ={' '}
+                            <strong className="text-[#111318]">
+                              {formatNumber(Number(quickQty) * item.unit_ratio)} {item.sub_unit}
+                            </strong>
+                          </span>
+                          <span className="font-semibold text-[#111318]">
+                            小计{' '}
+                            {formatMoney(
+                              (Number(quickQty) || 0) * item.unit_ratio * (Number(quickPrice) || 0)
+                            )}
+                          </span>
+                        </div>
+                      )}
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
@@ -602,41 +687,46 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                   </div>
                 </div>
 
-                {/* 计价方式 */}
+                {/* 包装换算 */}
                 <div className="rounded-xl bg-[#F8F9FB] p-3 ring-1 ring-inset ring-slate-900/6 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-slate-600">计价方式</span>
+                    <span className="text-[11px] font-medium text-slate-600">包装换算（选填）</span>
                     <div className="segmented-track inline-flex text-[11px]">
                       <button
                         type="button"
-                        onClick={() => setPriceBySubUnit(false)}
+                        onClick={() => {
+                          setEnableConversion(false);
+                          setSaleBySub(false);
+                          setCostBySub(false);
+                          setWholesaleBySub(false);
+                        }}
                         className={`px-2.5 py-1 rounded-[7px] transition-colors cursor-pointer ${
-                          !priceBySubUnit ? 'segmented-btn-active' : 'segmented-btn-idle'
+                          !enableConversion ? 'segmented-btn-active' : 'segmented-btn-idle'
                         }`}
                       >
-                        按{unit.trim() || '箱'}计价
+                        仅按{mainUnitLabel}
                       </button>
                       <button
                         type="button"
                         onClick={() => {
-                          setPriceBySubUnit(true);
+                          setEnableConversion(true);
                           if (!subUnit.trim()) setSubUnit('斤');
                           if (!unitRatio || Number(unitRatio) <= 1) setUnitRatio('40');
                         }}
                         className={`px-2.5 py-1 rounded-[7px] transition-colors cursor-pointer ${
-                          priceBySubUnit ? 'segmented-btn-active' : 'segmented-btn-idle'
+                          enableConversion ? 'segmented-btn-active' : 'segmented-btn-idle'
                         }`}
                       >
-                        按斤等计价
+                        每{mainUnitLabel}固定斤数
                       </button>
                     </div>
                   </div>
-                  {priceBySubUnit && (
+                  {enableConversion && (
                     <div className="space-y-2">
                       <div className="grid grid-cols-2 gap-2.5">
                         <div>
                           <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                            计价单位
+                            换算单位
                           </label>
                           <input
                             type="text"
@@ -648,7 +738,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                         </div>
                         <div>
                           <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                            每{unit.trim() || '箱'}固定含 ({subUnit.trim() || '斤'})
+                            每{mainUnitLabel}固定含 ({subUnitLabel})
                           </label>
                           <input
                             type="number"
@@ -660,32 +750,59 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                           />
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <span className="text-slate-400">常用：</span>
-                        {['10', '20', '40', '50'].map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => setUnitRatio(preset)}
-                            className={`rounded-md px-2 py-0.5 font-mono transition-colors cursor-pointer ${
-                              unitRatio === preset
-                                ? 'bg-[#FFF2F0] text-[#D9463B] font-semibold ring-1 ring-inset ring-[#D9463B]/25'
-                                : 'bg-white text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-50'
-                            }`}
-                          >
-                            {preset}{subUnit.trim() || '斤'}
-                          </button>
-                        ))}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-slate-400">常用：</span>
+                          {['10', '20', '40', '50'].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setUnitRatio(preset)}
+                              className={`rounded-md px-2 py-0.5 font-mono transition-colors cursor-pointer ${
+                                unitRatio === preset
+                                  ? 'bg-[#FFF2F0] text-[#D9463B] font-semibold ring-1 ring-inset ring-[#D9463B]/25'
+                                  : 'bg-white text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              {preset}{subUnitLabel}
+                            </button>
+                          ))}
+                        </div>
+                        <span className="text-slate-400">下方价格可各自切换计价单位</span>
                       </div>
                     </div>
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      默认售价 (¥/{editPriceUnit})
-                    </label>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                        默认售价 {!hasValidConversion && `(¥/${saleUnitLabel})`}
+                      </label>
+                      {hasValidConversion && (
+                        <div className="inline-flex rounded-md bg-[#F1F2F6] p-0.5 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => setSaleBySub(false)}
+                            className={`px-1.5 py-0.5 rounded-[4px] cursor-pointer ${
+                              !saleBySub ? 'bg-white text-[#1F2329] font-semibold shadow-2xs' : 'text-slate-500'
+                            }`}
+                          >
+                            /{mainUnitLabel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSaleBySub(true)}
+                            className={`px-1.5 py-0.5 rounded-[4px] cursor-pointer ${
+                              saleBySub ? 'bg-white text-[#D9463B] font-semibold shadow-2xs' : 'text-slate-500'
+                            }`}
+                          >
+                            /{subUnitLabel}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <input
                       type="number"
                       step="0.01"
@@ -694,11 +811,45 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                       onChange={(e) => setSalePrice(e.target.value)}
                       className="field-input w-full px-2.5 py-1.5 text-sm font-mono tabular-nums text-right"
                     />
+                    {formatConvertedHint(salePrice, saleBySub) && (
+                      <div className="mt-0.5 text-right font-mono text-[10px] text-slate-400">
+                        {formatConvertedHint(salePrice, saleBySub)}
+                      </div>
+                    )}
                   </div>
+
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      批发价 (¥/{editPriceUnit})
-                    </label>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                        批发价 {!hasValidConversion && `(¥/${wholesaleUnitLabel})`}
+                      </label>
+                      {hasValidConversion && (
+                        <div className="inline-flex rounded-md bg-[#F1F2F6] p-0.5 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => setWholesaleBySub(false)}
+                            className={`px-1.5 py-0.5 rounded-[4px] cursor-pointer ${
+                              !wholesaleBySub
+                                ? 'bg-white text-[#1F2329] font-semibold shadow-2xs'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            /{mainUnitLabel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWholesaleBySub(true)}
+                            className={`px-1.5 py-0.5 rounded-[4px] cursor-pointer ${
+                              wholesaleBySub
+                                ? 'bg-white text-[#D9463B] font-semibold shadow-2xs'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            /{subUnitLabel}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <input
                       type="number"
                       step="0.01"
@@ -707,24 +858,61 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                       onChange={(e) => setWholesalePrice(e.target.value)}
                       className="field-input w-full px-2.5 py-1.5 text-sm font-mono tabular-nums text-right"
                     />
+                    {formatConvertedHint(wholesalePrice, wholesaleBySub) && (
+                      <div className="mt-0.5 text-right font-mono text-[10px] text-slate-400">
+                        {formatConvertedHint(wholesalePrice, wholesaleBySub)}
+                      </div>
+                    )}
                   </div>
+
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      参考成本 (¥/{editPriceUnit})
-                    </label>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                        参考成本 {!hasValidConversion && `(¥/${costUnitLabel})`}
+                      </label>
+                      {hasValidConversion && !privacyMode && (
+                        <div className="inline-flex rounded-md bg-[#F1F2F6] p-0.5 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => setCostBySub(false)}
+                            className={`px-1.5 py-0.5 rounded-[4px] cursor-pointer ${
+                              !costBySub ? 'bg-white text-[#1F2329] font-semibold shadow-2xs' : 'text-slate-500'
+                            }`}
+                          >
+                            /{mainUnitLabel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCostBySub(true)}
+                            className={`px-1.5 py-0.5 rounded-[4px] cursor-pointer ${
+                              costBySub ? 'bg-white text-[#D9463B] font-semibold shadow-2xs' : 'text-slate-500'
+                            }`}
+                          >
+                            /{subUnitLabel}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     {privacyMode ? (
                       <div className="rounded-lg border border-[#ECEEF2] bg-[#F6F7F9] px-2.5 py-1.5 text-sm font-mono text-right text-slate-400">
                         ••••
                       </div>
                     ) : (
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={costPrice}
-                        onChange={(e) => setCostPrice(e.target.value)}
-                        className="field-input w-full px-2.5 py-1.5 text-sm font-mono tabular-nums text-right"
-                      />
+                      <>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={costPrice}
+                          onChange={(e) => setCostPrice(e.target.value)}
+                          className="field-input w-full px-2.5 py-1.5 text-sm font-mono tabular-nums text-right"
+                        />
+                        {formatConvertedHint(costPrice, costBySub) && (
+                          <div className="mt-0.5 text-right font-mono text-[10px] text-slate-400">
+                            {formatConvertedHint(costPrice, costBySub)}
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
@@ -739,7 +927,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                   ) : (
                     <ChevronRight className="h-3.5 w-3.5" />
                   )}
-                  <span>更多字段（编码、规格、库区、辅单位换算、预警、备注）</span>
+                  <span>更多字段（编码、规格、库区、预警、备注）</span>
                 </button>
 
                 {showMore && (
@@ -796,27 +984,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                         </select>
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">辅助单位</label>
-                        <input
-                          type="text"
-                          value={subUnit}
-                          onChange={(e) => setSubUnit(e.target.value)}
-                          className="field-input w-full px-2.5 py-1.5 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">换算比例</label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0.01"
-                          value={unitRatio}
-                          onChange={(e) => setUnitRatio(e.target.value)}
-                          className="field-input w-full px-2.5 py-1.5 text-sm font-mono tabular-nums text-right"
-                        />
-                      </div>
+                    <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] font-medium text-slate-600 mb-1">低库存预警</label>
                         <input
@@ -828,15 +996,15 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                           className="field-input w-full px-2.5 py-1.5 text-sm font-mono tabular-nums text-right"
                         />
                       </div>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">备注</label>
-                      <input
-                        type="text"
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        className="field-input w-full px-2.5 py-1.5 text-sm"
-                      />
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">备注</label>
+                        <input
+                          type="text"
+                          value={note}
+                          onChange={(e) => setNote(e.target.value)}
+                          className="field-input w-full px-2.5 py-1.5 text-sm"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}

@@ -25,9 +25,9 @@ import {
   formatMoney,
   formatNumber,
   formatSubUnit,
-  getPricingRatio,
-  getPricingUnit,
-  isPricedBySubUnit,
+  getPriceKindRatio,
+  getPriceKindUnit,
+  isPriceKindBySubUnit,
 } from '../utils/format';
 
 interface InventoryPageProps {
@@ -162,28 +162,29 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
         header: () => <div className="text-right">默认售价</div>,
         cell: (info) => {
           const it = info.row.original;
-          const pUnit = getPricingUnit(it);
-          const bySub = isPricedBySubUnit(it);
+          const saleUnit = getPriceKindUnit(it, 'sale');
+          const wholesaleUnit = getPriceKindUnit(it, 'wholesale');
+          const saleBySub = isPriceKindBySubUnit(it, 'sale');
           return (
             <div
               className="text-right font-mono tabular-nums font-medium text-[#111318] whitespace-nowrap"
               title={
                 it.wholesale_price > 0
-                  ? `批发价：${formatMoney(it.wholesale_price)}/${pUnit}`
-                  : bySub
-                  ? `折合 ${formatMoney(it.sale_price * getPricingRatio(it))}/${it.unit}`
+                  ? `批发价：${formatMoney(it.wholesale_price)}/${wholesaleUnit}`
+                  : saleBySub
+                  ? `折合 ${formatMoney(it.sale_price * getPriceKindRatio(it, 'sale'))}/${it.unit}`
                   : '未设置批发价'
               }
             >
               {formatMoney(it.sale_price)}
-              <span className="text-[10px] font-normal text-slate-400">/{pUnit}</span>
+              <span className="text-[10px] font-normal text-slate-400">/{saleUnit}</span>
               {it.wholesale_price > 0 ? (
                 <span className="block text-[10px] font-normal text-slate-400">
-                  批 {formatMoney(it.wholesale_price)}/{pUnit}
+                  批 {formatMoney(it.wholesale_price)}/{wholesaleUnit}
                 </span>
-              ) : bySub ? (
+              ) : saleBySub ? (
                 <span className="block text-[10px] font-normal text-slate-400">
-                  ≈ {formatMoney(it.sale_price * getPricingRatio(it))}/{it.unit}
+                  ≈ {formatMoney(it.sale_price * getPriceKindRatio(it, 'sale'))}/{it.unit}
                 </span>
               ) : null}
             </div>
@@ -201,7 +202,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
             return (
               <div className="text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
                 {formatMoney(info.getValue())}
-                <span className="text-[10px] text-slate-400">/{getPricingUnit(it)}</span>
+                <span className="text-[10px] text-slate-400">/{getPriceKindUnit(it, 'cost')}</span>
               </div>
             );
           },
@@ -545,14 +546,14 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                         <div className="text-sm font-semibold text-[#111318]">
                           {formatMoney(it.sale_price)}
                           <span className="text-[10px] font-normal text-slate-400">
-                            /{getPricingUnit(it)}
+                            /{getPriceKindUnit(it, 'sale')}
                           </span>
                         </div>
                         {it.wholesale_price > 0 ? (
                           <div className="text-[10px] text-slate-400">
-                            批 {formatMoney(it.wholesale_price)}/{getPricingUnit(it)}
+                            批 {formatMoney(it.wholesale_price)}/{getPriceKindUnit(it, 'wholesale')}
                           </div>
-                        ) : isPricedBySubUnit(it) ? (
+                        ) : isPriceKindBySubUnit(it, 'sale') ? (
                           <div className="text-[10px] text-slate-400">
                             1{it.unit}={formatNumber(it.unit_ratio)}{it.sub_unit}
                           </div>
@@ -622,7 +623,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                           )}
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-                          {it.sku_code} · 售 {formatMoney(it.sale_price)}/{getPricingUnit(it)}
+                          {it.sku_code} · 售 {formatMoney(it.sale_price)}/{getPriceKindUnit(it, 'sale')}
                         </div>
                       </div>
                       <div className="flex items-center gap-2.5 shrink-0">

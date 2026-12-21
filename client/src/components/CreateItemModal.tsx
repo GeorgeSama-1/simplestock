@@ -32,13 +32,18 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
   const [costPrice, setCostPrice] = useState('');
   const [initialQty, setInitialQty] = useState('');
 
+  // 包装换算 + 独立计价单位（填写一箱多少斤后，售价/进价/批发价可各自独立选择按箱或按斤）
+  const [enableConversion, setEnableConversion] = useState(false);
+  const [subUnit, setSubUnit] = useState('');
+  const [unitRatio, setUnitRatio] = useState('1');
+  const [saleBySub, setSaleBySub] = useState(false);
+  const [costBySub, setCostBySub] = useState(false);
+  const [wholesaleBySub, setWholesaleBySub] = useState(false);
+
   // 折叠更多选项
   const [showMore, setShowMore] = useState(false);
   const [skuCode, setSkuCode] = useState('');
   const [spec, setSpec] = useState('');
-  const [subUnit, setSubUnit] = useState('');
-  const [unitRatio, setUnitRatio] = useState('1');
-  const [priceBySubUnit, setPriceBySubUnit] = useState(false);
   const [wholesalePrice, setWholesalePrice] = useState('');
   const [minStock, setMinStock] = useState('');
   const [locationId, setLocationId] = useState<string>('');
@@ -52,7 +57,13 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
   // 仅在进货入库模式下隐藏期初库存（进货数量应走采购单以核算应付账款）；盘点与建档可直接填当前实物库存
   const hideInitialQty = contextMode === 'IN';
   const supportsContinuousAdd = contextMode === 'ADJUST' || contextMode === 'standalone';
-  const activePriceUnit = priceBySubUnit && subUnit.trim() ? subUnit.trim() : unit.trim() || '箱';
+  const mainUnitLabel = unit.trim() || '箱';
+  const subUnitLabel = subUnit.trim() || '斤';
+  const ratioNum = Number(unitRatio) || 0;
+  const hasValidConversion = enableConversion && Boolean(subUnit.trim()) && ratioNum > 0;
+  const saleUnitLabel = hasValidConversion && saleBySub ? subUnitLabel : mainUnitLabel;
+  const costUnitLabel = hasValidConversion && costBySub ? subUnitLabel : mainUnitLabel;
+  const wholesaleUnitLabel = hasValidConversion && wholesaleBySub ? subUnitLabel : mainUnitLabel;
 
   useEffect(() => {
     if (open) {
@@ -62,12 +73,15 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
       setSalePrice('');
       setCostPrice('');
       setInitialQty('');
+      setEnableConversion(false);
+      setSubUnit('');
+      setUnitRatio('1');
+      setSaleBySub(false);
+      setCostBySub(false);
+      setWholesaleBySub(false);
       setShowMore(false);
       setSkuCode('');
       setSpec('');
-      setSubUnit('');
-      setUnitRatio('1');
-      setPriceBySubUnit(false);
       setWholesalePrice('');
       setMinStock('');
       setLocationId(locations[0] ? String(locations[0].id) : '');
@@ -88,13 +102,39 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
 
   if (!open) return null;
 
-  const togglePricingMode = (bySub: boolean) => {
-    setPriceBySubUnit(bySub);
-    if (bySub) {
+  const toggleConversion = (enabled: boolean) => {
+    setEnableConversion(enabled);
+    if (enabled) {
       if (!subUnit.trim()) setSubUnit('斤');
       if (!unitRatio || Number(unitRatio) <= 1) setUnitRatio('40');
+      setSaleBySub(true);
+      setCostBySub(true);
+      setWholesaleBySub(true);
+    } else {
+      setSaleBySub(false);
+      setCostBySub(false);
+      setWholesaleBySub(false);
     }
   };
+
+  const formatConvertedHint = (rawVal: string, isBySub: boolean): string | null => {
+    const n = Number(rawVal);
+    if (!hasValidConversion || !n || n <= 0) return null;
+    if (isBySub) {
+      return `折合 ¥${(n * ratioNum).toFixed(2)}/${mainUnitLabel}`;
+    }
+    return `折合 ¥${(n / ratioNum).toFixed(2)}/${subUnitLabel}`;
+  };
+
+  const salePerMain =
+    Number(salePrice) > 0
+      ? Number(salePrice) * (hasValidConversion && saleBySub ? ratioNum : 1)
+      : 0;
+  const costPerMain =
+    Number(costPrice) > 0
+      ? Number(costPrice) * (hasValidConversion && costBySub ? ratioNum : 1)
+      : 0;
+  const estimatedMarginPerMain = salePerMain > 0 && costPerMain > 0 ? salePerMain - costPerMain : null;
 
   const submitItem = async (keepOpen: boolean) => {
     if (!name.trim()) {
@@ -102,10 +142,10 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
       nameInputRef.current?.focus();
       return;
     }
-    const cleanSubUnit = subUnit.trim();
-    const parsedRatio = Number(unitRatio);
-    if (priceBySubUnit && (!cleanSubUnit || !parsedRatio || parsedRatio <= 0)) {
-      setError('按辅助单位计价时，请填写计价单位（如：斤）以及每箱/袋的固定换算数量');
+    const cleanSubUnit = enableConversion ? subUnit.trim() : '';
+    const parsedRatio = enableConversion ? Number(unitRatio) : 1;
+    if (enableConversion && (!cleanSubUnit || !parsedRatio || parsedRatio <= 0)) {
+      setError('请填写换算单位（如：斤）以及每箱/袋的固定换算数量');
       return;
     }
     setSubmitting(true);
@@ -115,7 +155,7 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
       const created = await api.createItem({
         sku_code: skuCode.trim() || undefined,
         name: name.trim(),
-        unit: unit.trim() || '箱',
+        unit: mainUnitLabel,
         sale_price: Number(salePrice) || 0,
         cost_price: Number(costPrice) || 0,
         initial_qty: parsedInitialQty,
@@ -123,7 +163,9 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
         spec: spec.trim(),
         sub_unit: cleanSubUnit,
         unit_ratio: parsedRatio > 0 ? parsedRatio : 1,
-        price_by_sub_unit: priceBySubUnit && cleanSubUnit ? 1 : 0,
+        price_by_sub_unit: cleanSubUnit && saleBySub ? 1 : 0,
+        cost_price_by_sub_unit: cleanSubUnit && costBySub ? 1 : 0,
+        wholesale_price_by_sub_unit: cleanSubUnit && wholesaleBySub ? 1 : 0,
         wholesale_price: Number(wholesalePrice) || 0,
         min_stock: Number(minStock) || 0,
         location_id: locationId ? Number(locationId) : null,
@@ -147,8 +189,6 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
         setCostPrice('');
         setInitialQty('');
         setSkuCode('');
-        setSubUnit(priceBySubUnit ? subUnit : '');
-        setUnitRatio(priceBySubUnit ? unitRatio : '1');
         setWholesalePrice('');
         setMinStock('');
         setNote('');
@@ -292,38 +332,38 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
             </div>
           </div>
 
-          {/* 计价方式：直接按箱/袋计价，或按箱/袋管库存、按斤等固定换算计价 */}
+          {/* 包装换算：填写每箱/每袋固定斤数后，售价、进价、批发价可分别独立选择按箱或按斤 */}
           <div className="rounded-xl bg-[#F8F9FB] p-3 ring-1 ring-inset ring-slate-900/6 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-700">计价方式</span>
+              <span className="text-xs font-medium text-slate-700">包装换算（选填）</span>
               <div className="segmented-track inline-flex text-[11px]">
                 <button
                   type="button"
-                  onClick={() => togglePricingMode(false)}
+                  onClick={() => toggleConversion(false)}
                   className={`px-2.5 py-1 rounded-[7px] transition-colors cursor-pointer ${
-                    !priceBySubUnit ? 'segmented-btn-active' : 'segmented-btn-idle'
+                    !enableConversion ? 'segmented-btn-active' : 'segmented-btn-idle'
                   }`}
                 >
-                  按{unit.trim() || '箱'}计价
+                  仅按{mainUnitLabel}
                 </button>
                 <button
                   type="button"
-                  onClick={() => togglePricingMode(true)}
+                  onClick={() => toggleConversion(true)}
                   className={`px-2.5 py-1 rounded-[7px] transition-colors cursor-pointer ${
-                    priceBySubUnit ? 'segmented-btn-active' : 'segmented-btn-idle'
+                    enableConversion ? 'segmented-btn-active' : 'segmented-btn-idle'
                   }`}
                 >
-                  按斤等计价
+                  每{mainUnitLabel}固定斤数
                 </button>
               </div>
             </div>
 
-            {priceBySubUnit && (
+            {enableConversion && (
               <div className="space-y-2 pt-0.5">
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      计价单位
+                      换算单位
                     </label>
                     <input
                       type="text"
@@ -335,7 +375,7 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      每{unit.trim() || '箱'}固定含 ({subUnit.trim() || '斤'})
+                      每{mainUnitLabel}固定含 ({subUnitLabel})
                     </label>
                     <input
                       type="number"
@@ -362,15 +402,11 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
                             : 'bg-white text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-50'
                         }`}
                       >
-                        {preset}{subUnit.trim() || '斤'}
+                        {preset}{subUnitLabel}
                       </button>
                     ))}
                   </div>
-                  {Number(salePrice) > 0 && Number(unitRatio) > 0 && (
-                    <span className="font-mono text-slate-500">
-                      ≈ ¥{(Number(salePrice) * Number(unitRatio)).toFixed(2)}/{unit.trim() || '箱'}
-                    </span>
-                  )}
+                  <span className="text-slate-400">下方售价/进价可各自选按{mainUnitLabel}或按{subUnitLabel}</span>
                 </div>
               </div>
             )}
@@ -382,9 +418,33 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
             }`}
           >
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                默认售价 (¥/{activePriceUnit})
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1.5">
+                <label className="text-xs font-medium text-slate-700 whitespace-nowrap">
+                  默认售价 {!hasValidConversion && `(¥/${saleUnitLabel})`}
+                </label>
+                {hasValidConversion && (
+                  <div className="inline-flex rounded-md bg-[#F1F2F6] p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setSaleBySub(false)}
+                      className={`px-1.5 py-0.5 rounded-[5px] transition-colors cursor-pointer ${
+                        !saleBySub ? 'bg-white text-[#1F2329] font-semibold shadow-2xs' : 'text-slate-500'
+                      }`}
+                    >
+                      /{mainUnitLabel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSaleBySub(true)}
+                      className={`px-1.5 py-0.5 rounded-[5px] transition-colors cursor-pointer ${
+                        saleBySub ? 'bg-white text-[#D9463B] font-semibold shadow-2xs' : 'text-slate-500'
+                      }`}
+                    >
+                      /{subUnitLabel}
+                    </button>
+                  </div>
+                )}
+              </div>
               <input
                 type="number"
                 step="0.01"
@@ -394,11 +454,41 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
                 placeholder="0.00"
                 className="field-input w-full px-3 py-2 text-sm font-mono tabular-nums text-right text-[#1F2329]"
               />
+              {formatConvertedHint(salePrice, saleBySub) && (
+                <div className="mt-1 text-right font-mono text-[11px] text-slate-400">
+                  {formatConvertedHint(salePrice, saleBySub)}
+                </div>
+              )}
             </div>
+
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                参考进价 (¥/{activePriceUnit})
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1.5">
+                <label className="text-xs font-medium text-slate-700 whitespace-nowrap">
+                  参考进价 {!hasValidConversion && `(¥/${costUnitLabel})`}
+                </label>
+                {hasValidConversion && (
+                  <div className="inline-flex rounded-md bg-[#F1F2F6] p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setCostBySub(false)}
+                      className={`px-1.5 py-0.5 rounded-[5px] transition-colors cursor-pointer ${
+                        !costBySub ? 'bg-white text-[#1F2329] font-semibold shadow-2xs' : 'text-slate-500'
+                      }`}
+                    >
+                      /{mainUnitLabel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCostBySub(true)}
+                      className={`px-1.5 py-0.5 rounded-[5px] transition-colors cursor-pointer ${
+                        costBySub ? 'bg-white text-[#D9463B] font-semibold shadow-2xs' : 'text-slate-500'
+                      }`}
+                    >
+                      /{subUnitLabel}
+                    </button>
+                  </div>
+                )}
+              </div>
               <input
                 type="number"
                 step="0.01"
@@ -408,13 +498,19 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
                 placeholder="0.00"
                 className="field-input w-full px-3 py-2 text-sm font-mono tabular-nums text-right text-[#1F2329]"
               />
+              {formatConvertedHint(costPrice, costBySub) && (
+                <div className="mt-1 text-right font-mono text-[11px] text-slate-400">
+                  {formatConvertedHint(costPrice, costBySub)}
+                </div>
+              )}
             </div>
+
             {!hideInitialQty && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
                   {contextMode === 'ADJUST'
-                    ? `当前实物库存 (${unit.trim() || '箱'})`
-                    : `期初库存 (${unit.trim() || '箱'})`}
+                    ? `当前实物库存 (${mainUnitLabel})`
+                    : `期初库存 (${mainUnitLabel})`}
                 </label>
                 <input
                   type="number"
@@ -425,9 +521,25 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
                   placeholder="0"
                   className="field-input w-full px-3 py-2 text-sm font-mono tabular-nums text-right text-[#1F2329]"
                 />
+                {hasValidConversion && Number(initialQty) > 0 && (
+                  <div className="mt-1 text-right font-mono text-[11px] text-slate-400">
+                    共 {Number((Number(initialQty) * ratioNum).toFixed(2))} {subUnitLabel}
+                  </div>
+                )}
               </div>
             )}
           </div>
+
+          {hasValidConversion && estimatedMarginPerMain !== null && (
+            <div className="flex items-center justify-between rounded-lg bg-emerald-50/70 px-3 py-1.5 text-[11px] text-emerald-800 ring-1 ring-inset ring-emerald-600/15 font-mono tabular-nums">
+              <span className="font-sans">折算参考毛利</span>
+              <span>
+                ¥{estimatedMarginPerMain.toFixed(2)}/{mainUnitLabel} · ¥
+                {(estimatedMarginPerMain / ratioNum).toFixed(2)}/{subUnitLabel} (
+                {((estimatedMarginPerMain / salePerMain) * 100).toFixed(1)}%)
+              </span>
+            </div>
+          )}
 
           <p className="text-[11px] text-slate-400 -mt-1.5">
             {contextMode === 'ADJUST'
@@ -445,24 +557,60 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
               className="flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#1F2329] transition-colors cursor-pointer"
             >
               {showMore ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-              <span>更多选项（编码、辅助单位换算、批发价、库区与预警）</span>
+              <span>更多选项（批发价、编码、库区、预警与备注）</span>
             </button>
 
             {showMore && (
               <div className="mt-3.5 space-y-3.5">
                 <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      货品编码（留空自动生成 SP-0001）
-                    </label>
+                    <div className="flex items-center justify-between gap-1 mb-1.5">
+                      <label className="text-xs font-medium text-slate-700 whitespace-nowrap">
+                        批发价 {!hasValidConversion && `(¥/${wholesaleUnitLabel})`}
+                      </label>
+                      {hasValidConversion && (
+                        <div className="inline-flex rounded-md bg-[#F1F2F6] p-0.5 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => setWholesaleBySub(false)}
+                            className={`px-1.5 py-0.5 rounded-[5px] transition-colors cursor-pointer ${
+                              !wholesaleBySub
+                                ? 'bg-white text-[#1F2329] font-semibold shadow-2xs'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            /{mainUnitLabel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWholesaleBySub(true)}
+                            className={`px-1.5 py-0.5 rounded-[5px] transition-colors cursor-pointer ${
+                              wholesaleBySub
+                                ? 'bg-white text-[#D9463B] font-semibold shadow-2xs'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            /{subUnitLabel}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <input
-                      type="text"
-                      value={skuCode}
-                      onChange={(e) => setSkuCode(e.target.value)}
-                      placeholder="自动生成"
-                      className="field-input w-full px-3 py-1.5 text-sm font-mono text-[#1F2329]"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={wholesalePrice}
+                      onChange={(e) => setWholesalePrice(e.target.value)}
+                      placeholder="0.00"
+                      className="field-input w-full px-3 py-1.5 text-sm font-mono tabular-nums text-right text-[#1F2329]"
                     />
+                    {formatConvertedHint(wholesalePrice, wholesaleBySub) && (
+                      <div className="mt-1 text-right font-mono text-[11px] text-slate-400">
+                        {formatConvertedHint(wholesalePrice, wholesaleBySub)}
+                      </div>
+                    )}
                   </div>
+
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1.5">存放库区</label>
                     <select
@@ -480,47 +628,19 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">辅助单位</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      货品编码（留空自动生成 SP-0001）
+                    </label>
                     <input
                       type="text"
-                      value={subUnit}
-                      onChange={(e) => setSubUnit(e.target.value)}
-                      placeholder="如：斤、包"
-                      className="field-input w-full px-3 py-1.5 text-sm text-[#1F2329]"
+                      value={skuCode}
+                      onChange={(e) => setSkuCode(e.target.value)}
+                      placeholder="自动生成"
+                      className="field-input w-full px-3 py-1.5 text-sm font-mono text-[#1F2329]"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      换算比例（1{unit || '主单位'}=N辅）
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0.01"
-                      value={unitRatio}
-                      onChange={(e) => setUnitRatio(e.target.value)}
-                      className="field-input w-full px-3 py-1.5 text-sm font-mono tabular-nums text-right text-[#1F2329]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      批发价 (¥/{activePriceUnit})
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={wholesalePrice}
-                      onChange={(e) => setWholesalePrice(e.target.value)}
-                      placeholder="0.00"
-                      className="field-input w-full px-3 py-1.5 text-sm font-mono tabular-nums text-right text-[#1F2329]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1.5">低库存预警值</label>
                     <input
@@ -533,16 +653,17 @@ export const CreateItemModal: React.FC<CreateItemModalProps> = ({
                       className="field-input w-full px-3 py-1.5 text-sm font-mono tabular-nums text-right text-[#1F2329]"
                     />
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">备注</label>
-                    <input
-                      type="text"
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      placeholder="产地、保质期或码放说明"
-                      className="field-input w-full px-3 py-1.5 text-sm text-[#1F2329]"
-                    />
-                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">备注</label>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="产地、保质期或码放说明"
+                    className="field-input w-full px-3 py-1.5 text-sm text-[#1F2329]"
+                  />
                 </div>
               </div>
             )}

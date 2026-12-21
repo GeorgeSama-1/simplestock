@@ -20,6 +20,8 @@ export interface CreateItemRecord {
   sub_unit: string;
   unit_ratio: number;
   price_by_sub_unit: number;
+  cost_price_by_sub_unit: number;
+  wholesale_price_by_sub_unit: number;
   cost_price: number;
   sale_price: number;
   wholesale_price: number;
@@ -39,6 +41,8 @@ export interface UpdateItemRecord {
   sub_unit?: string;
   unit_ratio?: number;
   price_by_sub_unit?: number;
+  cost_price_by_sub_unit?: number;
+  wholesale_price_by_sub_unit?: number;
   cost_price?: number;
   sale_price?: number;
   wholesale_price?: number;
@@ -154,9 +158,10 @@ export class ItemRepository {
         `
         INSERT INTO items (
           sku_code, name, pinyin_full, pinyin_initials, category, spec,
-          unit, sub_unit, unit_ratio, price_by_sub_unit, cost_price, sale_price, wholesale_price,
+          unit, sub_unit, unit_ratio, price_by_sub_unit, cost_price_by_sub_unit, wholesale_price_by_sub_unit,
+          cost_price, sale_price, wholesale_price,
           current_qty, min_stock, location_id, note
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
       `
       )
       .run(
@@ -170,6 +175,8 @@ export class ItemRepository {
         record.sub_unit,
         record.unit_ratio,
         record.price_by_sub_unit,
+        record.cost_price_by_sub_unit,
+        record.wholesale_price_by_sub_unit,
         record.cost_price,
         record.sale_price,
         record.wholesale_price,
@@ -199,6 +206,8 @@ export class ItemRepository {
         sub_unit = ?,
         unit_ratio = ?,
         price_by_sub_unit = ?,
+        cost_price_by_sub_unit = ?,
+        wholesale_price_by_sub_unit = ?,
         cost_price = ?,
         sale_price = ?,
         wholesale_price = ?,
@@ -220,6 +229,12 @@ export class ItemRepository {
       patch.sub_unit !== undefined ? patch.sub_unit : existing.sub_unit,
       patch.unit_ratio !== undefined ? patch.unit_ratio : existing.unit_ratio,
       patch.price_by_sub_unit !== undefined ? patch.price_by_sub_unit : existing.price_by_sub_unit,
+      patch.cost_price_by_sub_unit !== undefined
+        ? patch.cost_price_by_sub_unit
+        : existing.cost_price_by_sub_unit,
+      patch.wholesale_price_by_sub_unit !== undefined
+        ? patch.wholesale_price_by_sub_unit
+        : existing.wholesale_price_by_sub_unit,
       patch.cost_price !== undefined ? patch.cost_price : existing.cost_price,
       patch.sale_price !== undefined ? patch.sale_price : existing.sale_price,
       patch.wholesale_price !== undefined ? patch.wholesale_price : existing.wholesale_price,

@@ -85,9 +85,13 @@ export class ExcelService {
 
   buildItemsExportBuffer(items: Item[], hideCost = false): Buffer {
     const rows = items.map((item) => {
-      const bySub = item.price_by_sub_unit === 1 && Boolean(item.sub_unit) && item.unit_ratio > 0;
-      const pricingUnit = bySub ? item.sub_unit : item.unit;
-      const pricingRatio = bySub ? item.unit_ratio : 1;
+      const hasSub = Boolean(item.sub_unit) && item.unit_ratio > 0;
+      const saleUnit = item.price_by_sub_unit === 1 && hasSub ? item.sub_unit : item.unit;
+      const wholesaleUnit =
+        item.wholesale_price_by_sub_unit === 1 && hasSub ? item.sub_unit : item.unit;
+      const costBySub = item.cost_price_by_sub_unit === 1 && hasSub;
+      const costUnit = costBySub ? item.sub_unit : item.unit;
+      const costRatio = costBySub ? item.unit_ratio : 1;
       const base: Record<string, unknown> = {
         商品编码: item.sku_code,
         品名: item.name,
@@ -100,14 +104,13 @@ export class ExcelService {
           item.sub_unit && item.unit_ratio > 0
             ? `${Number((item.current_qty * item.unit_ratio).toFixed(2))} ${item.sub_unit}`
             : '',
-        计价单位: pricingUnit,
-        默认售价: item.sale_price,
-        批发价: item.wholesale_price,
+        默认售价: `${item.sale_price} 元/${saleUnit}`,
+        批发价: item.wholesale_price > 0 ? `${item.wholesale_price} 元/${wholesaleUnit}` : 0,
         低库存预警: item.min_stock,
       };
       if (!hideCost) {
-        base['移动加权成本'] = item.cost_price;
-        base['库存货值'] = Number((item.current_qty * pricingRatio * item.cost_price).toFixed(2));
+        base['移动加权成本'] = `${item.cost_price} 元/${costUnit}`;
+        base['库存货值'] = Number((item.current_qty * costRatio * item.cost_price).toFixed(2));
       }
       base['备注'] = item.note;
       base['更新时间'] = item.updated_at;

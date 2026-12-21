@@ -232,6 +232,8 @@ export const api = {
     sub_unit?: string;
     unit_ratio?: number;
     price_by_sub_unit?: number;
+    cost_price_by_sub_unit?: number;
+    wholesale_price_by_sub_unit?: number;
     cost_price?: number;
     sale_price?: number;
     wholesale_price?: number;
@@ -290,6 +292,7 @@ export const api = {
       actual_qty?: number;
       qty_change?: number;
       unit_price?: number;
+      price_by_sub_unit?: number;
       location_id?: number | null;
       target_location_id?: number | null;
       batch_no?: string;

@@ -24,9 +24,8 @@ import type { Item, Location, OrderType, Partner, StockOrderDetail } from '../ty
 import {
   formatMoney,
   formatNumber,
-  getPricingRatio,
-  getPricingUnit,
-  isPricedBySubUnit,
+  hasSubUnitConversion,
+  isPriceKindBySubUnit,
 } from '../utils/format';
 
 interface QuickOrderPageProps {
@@ -42,6 +41,7 @@ interface DraftLine {
   qty: string;
   actualQty: string;
   unitPrice: string;
+  priceBySubUnit: boolean;
   targetLocationId: string;
   batchNo: string;
 }
@@ -182,14 +182,34 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     };
   }, [searchQuery]);
 
-  const getDefaultPrice = useCallback(
-    (item: Item, targetMode: OrderType, tier: 'sale' | 'wholesale') => {
-      if (targetMode === 'IN') return item.cost_price;
-      if (targetMode === 'OUT') {
-        if (tier === 'wholesale' && item.wholesale_price > 0) return item.wholesale_price;
-        return item.sale_price;
+  const getDefaultPricing = useCallback(
+    (
+      item: Item,
+      targetMode: OrderType,
+      tier: 'sale' | 'wholesale'
+    ): { price: number; bySubUnit: boolean; unitLabel: string } => {
+      if (targetMode === 'IN' || targetMode === 'ADJUST' || targetMode === 'TRANSFER') {
+        const bySub = isPriceKindBySubUnit(item, 'cost');
+        return {
+          price: item.cost_price,
+          bySubUnit: bySub,
+          unitLabel: bySub ? item.sub_unit.trim() : item.unit,
+        };
       }
-      return item.cost_price;
+      if (tier === 'wholesale' && item.wholesale_price > 0) {
+        const bySub = isPriceKindBySubUnit(item, 'wholesale');
+        return {
+          price: item.wholesale_price,
+          bySubUnit: bySub,
+          unitLabel: bySub ? item.sub_unit.trim() : item.unit,
+        };
+      }
+      const bySub = isPriceKindBySubUnit(item, 'sale');
+      return {
+        price: item.sale_price,
+        bySubUnit: bySub,
+        unitLabel: bySub ? item.sub_unit.trim() : item.unit,
+      };
     },
     []
   );
@@ -227,13 +247,15 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         const uid = `${item.id}-${Date.now()}`;
         const defaultTargetLoc =
           locations.find((l) => l.id !== item.location_id)?.id || locations[0]?.id || '';
+        const defaultPricing = getDefaultPricing(item, mode, priceTier);
 
         const newLine: DraftLine = {
           uid,
           item,
           qty: '1',
           actualQty: String(item.current_qty),
-          unitPrice: String(getDefaultPrice(item, mode, priceTier)),
+          unitPrice: String(defaultPricing.price),
+          priceBySubUnit: defaultPricing.bySubUnit,
           targetLocationId: String(defaultTargetLoc),
           batchNo: '',
         };
@@ -251,7 +273,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
       setSearchQuery('');
       setDropdownOpen(false);
     },
-    [mode, priceTier, locations, getDefaultPrice]
+    [mode, priceTier, locations, getDefaultPricing]
   );
 
   // 处理从首页/货品库跳转预填商品
@@ -288,10 +310,14 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     setPriceTier(tier);
     if (mode === 'OUT') {
       setLines((prev) =>
-        prev.map((l) => ({
-          ...l,
-          unitPrice: String(getDefaultPrice(l.item, 'OUT', tier)),
-        }))
+        prev.map((l) => {
+          const next = getDefaultPricing(l.item, 'OUT', tier);
+          return {
+            ...l,
+            unitPrice: String(next.price),
+            priceBySubUnit: next.bySubUnit,
+          };
+        })
       );
     }
   };
@@ -307,10 +333,14 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     setShowPaymentOptions(false);
     setError('');
     setLines((prev) =>
-      prev.map((l) => ({
-        ...l,
-        unitPrice: String(getDefaultPrice(l.item, nextMode, priceTier)),
-      }))
+      prev.map((l) => {
+        const next = getDefaultPricing(l.item, nextMode, priceTier);
+        return {
+          ...l,
+          unitPrice: String(next.price),
+          priceBySubUnit: next.bySubUnit,
+        };
+      })
     );
     setTimeout(() => searchInputRef.current?.focus(), 20);
   };
@@ -330,7 +360,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     const sum = lines.reduce((acc, l) => {
       const q = Number(l.qty) || 0;
       const p = Number(l.unitPrice) || 0;
-      const ratio = getPricingRatio(l.item);
+      const ratio = l.priceBySubUnit && hasSubUnitConversion(l.item) ? l.item.unit_ratio : 1;
       return acc + q * ratio * p;
     }, 0);
     return Math.round(sum * 100) / 100;
@@ -415,6 +445,26 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     setLines((prev) => prev.map((l) => (l.uid === uid ? { ...l, ...patch } : l)));
   };
 
+  const toggleLinePriceUnit = (uid: string, nextBySub: boolean) => {
+    setLines((prev) =>
+      prev.map((l) => {
+        if (l.uid !== uid || !hasSubUnitConversion(l.item) || l.priceBySubUnit === nextBySub) {
+          return l;
+        }
+        const curPrice = Number(l.unitPrice);
+        const nextPrice =
+          !Number.isNaN(curPrice) && curPrice > 0
+            ? String(
+                Math.round(
+                  (nextBySub ? curPrice / l.item.unit_ratio : curPrice * l.item.unit_ratio) * 100
+                ) / 100
+              )
+            : l.unitPrice;
+        return { ...l, priceBySubUnit: nextBySub, unitPrice: nextPrice };
+      })
+    );
+  };
+
   const stepQty = (uid: string, delta: number) => {
     setLines((prev) =>
       prev
@@ -458,6 +508,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     setError('');
     try {
       const payloadLines = lines.map((l) => {
+        const lineBySub = l.priceBySubUnit && hasSubUnitConversion(l.item) ? 1 : 0;
         if (mode === 'ADJUST') {
           const parsedCost = l.unitPrice.trim() !== '' ? Number(l.unitPrice) : undefined;
           return {
@@ -467,6 +518,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
               parsedCost !== undefined && !Number.isNaN(parsedCost) && parsedCost >= 0
                 ? parsedCost
                 : undefined,
+            price_by_sub_unit: lineBySub,
           };
         }
         if (mode === 'TRANSFER') {
@@ -479,6 +531,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
           item_id: l.item.id,
           qty: Number(l.qty) || 0,
           unit_price: Number(l.unitPrice) || 0,
+          price_by_sub_unit: lineBySub,
           batch_no: l.batchNo.trim(),
         };
       });
@@ -583,9 +636,10 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
       {lines.map((line) => {
         const qtyNum = Number(line.qty) || 0;
         const priceNum = Number(line.unitPrice) || 0;
-        const ratio = getPricingRatio(line.item);
-        const pUnit = getPricingUnit(line.item);
-        const bySub = isPricedBySubUnit(line.item);
+        const hasSub = hasSubUnitConversion(line.item);
+        const bySub = line.priceBySubUnit && hasSub;
+        const ratio = bySub ? line.item.unit_ratio : 1;
+        const pUnit = bySub ? line.item.sub_unit.trim() : line.item.unit;
         const subTotal = Math.round(qtyNum * ratio * priceNum * 100) / 100;
         const adjustDiff = (Number(line.actualQty) || 0) - line.item.current_qty;
         const overStock = mode === 'OUT' && qtyNum > line.item.current_qty;
@@ -598,10 +652,10 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                 <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
                   {line.item.spec ? `${line.item.spec} · ` : ''}
                   现有 {formatNumber(line.item.current_qty)} {line.item.unit}
-                  {bySub && (
+                  {hasSub && (
                     <span className="ml-1.5 text-slate-500">
-                      · 1{line.item.unit}={formatNumber(ratio)}
-                      {pUnit}
+                      · 1{line.item.unit}={formatNumber(line.item.unit_ratio)}
+                      {line.item.sub_unit}
                     </span>
                   )}
                   {overStock && (
@@ -621,7 +675,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
               </button>
             </div>
 
-            {/* 卖货 / 进货行：一键加减数量 + 可改单价 + 小计 */}
+            {/* 卖货 / 进货行：一键加减数量 + 可改单价(含跨单位临时切换) + 小计 */}
             {(mode === 'IN' || mode === 'OUT') && (
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
@@ -674,7 +728,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 ml-auto">
+                <div className="flex items-center gap-2.5 ml-auto">
                   <div className="flex items-center gap-1.5 text-xs text-slate-400">
                     <span>{mode === 'IN' ? '进价' : '单价'}</span>
                     <input
@@ -692,9 +746,24 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                           focusSearchBox();
                         }
                       }}
-                      className="field-input w-22 px-2.5 py-1.5 text-right font-mono tabular-nums text-xs font-medium text-[#1F2329]"
+                      className="field-input w-20 px-2.5 py-1.5 text-right font-mono tabular-nums text-xs font-medium text-[#1F2329]"
                     />
-                    <span className="text-[11px] text-slate-400">/{pUnit}</span>
+                    {hasSub ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleLinePriceUnit(line.uid, !bySub)}
+                        title={`点击切换按${line.item.unit}或按${line.item.sub_unit}计价`}
+                        className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                          bySub
+                            ? 'bg-[#FFF2F0] text-[#D9463B] ring-1 ring-inset ring-[#D9463B]/25'
+                            : 'bg-[#F5F6F8] text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        /{pUnit}
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">/{pUnit}</span>
+                    )}
                   </div>
 
                   <div className="min-w-[72px] text-right font-mono tabular-nums text-sm font-semibold text-[#1F2329]">
@@ -1225,7 +1294,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                               </div>
                               <div className="mt-0.5 text-[11px] text-slate-400">
                                 {it.location_name || '未分库区'} · {it.category}
-                                {isPricedBySubUnit(it) && (
+                                {hasSubUnitConversion(it) && (
                                   <span className="ml-1 font-mono text-slate-500">
                                     · 1{it.unit}={formatNumber(it.unit_ratio)}
                                     {it.sub_unit}
@@ -1238,9 +1307,14 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                                 余 {formatNumber(it.current_qty)} {it.unit}
                               </div>
                               <div className="text-[11px] text-slate-400">
-                                {mode === 'IN'
-                                  ? `进价 ${formatMoney(it.cost_price)}/${getPricingUnit(it)}`
-                                  : `售价 ${formatMoney(getDefaultPrice(it, 'OUT', priceTier))}/${getPricingUnit(it)}`}
+                                {(() => {
+                                  const dp = getDefaultPricing(
+                                    it,
+                                    mode === 'IN' ? 'IN' : 'OUT',
+                                    priceTier
+                                  );
+                                  return `${mode === 'IN' ? '进价' : '售价'} ${formatMoney(dp.price)}/${dp.unitLabel}`;
+                                })()}
                               </div>
                             </div>
                           </button>
@@ -1396,16 +1470,23 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                         余 {formatNumber(it.current_qty)}
                         {it.unit}
                       </span>
-                      <span className="font-semibold text-[#1F2329] shrink-0">
-                        {formatMoney(
-                          mode === 'IN' ? it.cost_price : getDefaultPrice(it, 'OUT', priceTier)
-                        )}
-                        {isPricedBySubUnit(it) && (
-                          <span className="text-[10px] font-normal text-slate-400">
-                            /{getPricingUnit(it)}
+                      {(() => {
+                        const dp = getDefaultPricing(
+                          it,
+                          mode === 'IN' ? 'IN' : 'OUT',
+                          priceTier
+                        );
+                        return (
+                          <span className="font-semibold text-[#1F2329] shrink-0">
+                            {formatMoney(dp.price)}
+                            {dp.bySubUnit && (
+                              <span className="text-[10px] font-normal text-slate-400">
+                                /{dp.unitLabel}
+                              </span>
+                            )}
                           </span>
-                        )}
-                      </span>
+                        );
+                      })()}
                     </div>
                   </button>
                 );
