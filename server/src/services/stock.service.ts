@@ -308,8 +308,12 @@ export class StockService {
 
     const nextName = input.name !== undefined ? input.name.trim() : existing.name;
     const py = buildPinyinIndex(nextName);
+    const nextUnit =
+      input.unit !== undefined ? input.unit.trim() || existing.unit : existing.unit;
     const nextSubUnit =
       input.sub_unit !== undefined ? input.sub_unit.trim() : existing.sub_unit;
+    const nextUnitRatio =
+      input.unit_ratio !== undefined ? Math.max(0.0001, input.unit_ratio) : existing.unit_ratio;
     const hasSubUnit = nextSubUnit.length > 0;
     const requestedSaleBySub =
       input.price_by_sub_unit !== undefined ? input.price_by_sub_unit : existing.price_by_sub_unit;
@@ -325,9 +329,53 @@ export class StockService {
         : existing.wholesale_price_by_sub_unit;
     const nextWholesaleBySub = requestedWholesaleBySub === 1 && hasSubUnit ? 1 : 0;
 
+    // 当调用方未显式传入某项价格（如防窥模式下省略成本字段，或局部更新关闭换算），
+    // 若该价格计价单位在主单位与辅单位间发生切换，则自动按原/新换算比例折算，确保成本与货值不变
+    const nextPricingBase = {
+      unit: nextUnit,
+      sub_unit: nextSubUnit,
+      unit_ratio: nextUnitRatio,
+    };
+    const resolvePriceOnUnitSwitch = (
+      explicitPrice: number | undefined,
+      existingPrice: number,
+      oldBySub: number,
+      newBySub: number
+    ): number | undefined => {
+      if (explicitPrice !== undefined) {
+        return round2(Math.max(0, explicitPrice));
+      }
+      const oldMeta = getItemUnitPricing(existing, oldBySub);
+      const newMeta = getItemUnitPricing(nextPricingBase, newBySub);
+      if (oldMeta.isBySubUnit !== newMeta.isBySubUnit && existingPrice > 0) {
+        return round2(existingPrice * (oldMeta.priceRatio / newMeta.priceRatio));
+      }
+      return undefined;
+    };
+
+    const resolvedCostPrice = resolvePriceOnUnitSwitch(
+      input.cost_price,
+      existing.cost_price,
+      existing.cost_price_by_sub_unit,
+      nextCostBySub
+    );
+    const resolvedSalePrice = resolvePriceOnUnitSwitch(
+      input.sale_price,
+      existing.sale_price,
+      existing.price_by_sub_unit,
+      nextPriceBySub
+    );
+    const resolvedWholesalePrice = resolvePriceOnUnitSwitch(
+      input.wholesale_price,
+      existing.wholesale_price,
+      existing.wholesale_price_by_sub_unit,
+      nextWholesaleBySub
+    );
+
     return this.repos.items.update(id, {
       ...input,
       name: nextName,
+      unit: input.unit !== undefined ? nextUnit : undefined,
       sku_code: input.sku_code !== undefined ? input.sku_code.trim() : undefined,
       sub_unit: input.sub_unit !== undefined ? nextSubUnit : undefined,
       price_by_sub_unit: nextPriceBySub,
@@ -335,17 +383,11 @@ export class StockService {
       wholesale_price_by_sub_unit: nextWholesaleBySub,
       pinyin_full: py.pinyin_full,
       pinyin_initials: py.pinyin_initials,
-      cost_price:
-        input.cost_price !== undefined ? round2(Math.max(0, input.cost_price)) : undefined,
-      sale_price:
-        input.sale_price !== undefined ? round2(Math.max(0, input.sale_price)) : undefined,
-      wholesale_price:
-        input.wholesale_price !== undefined
-          ? round2(Math.max(0, input.wholesale_price))
-          : undefined,
+      cost_price: resolvedCostPrice,
+      sale_price: resolvedSalePrice,
+      wholesale_price: resolvedWholesalePrice,
       min_stock: input.min_stock !== undefined ? round4(Math.max(0, input.min_stock)) : undefined,
-      unit_ratio:
-        input.unit_ratio !== undefined ? Math.max(0.0001, input.unit_ratio) : undefined,
+      unit_ratio: input.unit_ratio !== undefined ? nextUnitRatio : undefined,
     })!;
   }
 

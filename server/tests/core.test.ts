@@ -590,4 +590,61 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
     assert.equal(Number((statsAfter.today_sales - statsBefore.today_sales).toFixed(2)), 724);
     assert.equal(Number((statsAfter.today_profit - statsBefore.today_profit).toFixed(2)), 90.65);
   });
+
+  it('防窥模式或局部更新切回「仅按箱」且省略成本字段时，自动按原换算比折算成本，库存货值不缩水', () => {
+    const statsBefore = repos.orders.getDashboardStats();
+
+    // 1 箱 = 40 斤，库存 10 箱，隐藏成本 ¥3/斤（折合 ¥120/箱，总货值 ¥1,200）
+    const item = stockService.createItem({
+      name: '红富士礼盒',
+      unit: '箱',
+      sub_unit: '斤',
+      unit_ratio: 40,
+      price_by_sub_unit: 1,
+      cost_price_by_sub_unit: 1,
+      wholesale_price_by_sub_unit: 1,
+      cost_price: 3,
+      sale_price: 4.5,
+      wholesale_price: 4,
+      initial_qty: 10,
+    });
+    const statsInitial = repos.orders.getDashboardStats();
+    assert.equal(
+      Number((statsInitial.total_stock_value - statsBefore.total_stock_value).toFixed(2)),
+      1200
+    );
+
+    // 模拟防窥模式下切回「仅按箱」并保存：省略 cost_price 与 cost_price_by_sub_unit
+    const switchedToBox = stockService.updateItem(item.id, {
+      sub_unit: '',
+      unit_ratio: 1,
+      price_by_sub_unit: 0,
+      wholesale_price_by_sub_unit: 0,
+      sale_price: 180,
+      wholesale_price: 160,
+    });
+    assert.equal(switchedToBox.cost_price_by_sub_unit, 0);
+    assert.equal(switchedToBox.cost_price, 120);
+
+    const statsAfterBox = repos.orders.getDashboardStats();
+    assert.equal(
+      Number((statsAfterBox.total_stock_value - statsBefore.total_stock_value).toFixed(2)),
+      1200
+    );
+
+    // 再次开启换算并切回按斤成本（省略 cost_price）应自动折回 ¥3/斤，货值仍为 ¥1,200
+    const switchedBackToJin = stockService.updateItem(item.id, {
+      sub_unit: '斤',
+      unit_ratio: 40,
+      cost_price_by_sub_unit: 1,
+    });
+    assert.equal(switchedBackToJin.cost_price_by_sub_unit, 1);
+    assert.equal(switchedBackToJin.cost_price, 3);
+
+    const statsAfterJin = repos.orders.getDashboardStats();
+    assert.equal(
+      Number((statsAfterJin.total_stock_value - statsBefore.total_stock_value).toFixed(2)),
+      1200
+    );
+  });
 });

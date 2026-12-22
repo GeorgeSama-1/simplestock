@@ -164,7 +164,7 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
     setSaving(true);
     setFeedback(null);
     try {
-      await api.updateItem(item.id, {
+      const payload: Partial<Item> = {
         name: name.trim(),
         sku_code: skuCode.trim(),
         category: category.trim(),
@@ -173,15 +173,19 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
         sub_unit: cleanSubUnit,
         unit_ratio: parsedRatio > 0 ? parsedRatio : 1,
         price_by_sub_unit: cleanSubUnit && saleBySub ? 1 : 0,
-        cost_price_by_sub_unit: cleanSubUnit && costBySub ? 1 : 0,
         wholesale_price_by_sub_unit: cleanSubUnit && wholesaleBySub ? 1 : 0,
-        cost_price: privacyMode ? item.cost_price : Number(costPrice) || 0,
         sale_price: Number(salePrice) || 0,
         wholesale_price: Number(wholesalePrice) || 0,
         min_stock: Number(minStock) || 0,
         location_id: locationId ? Number(locationId) : null,
         note: note.trim(),
-      });
+      };
+      // 防窥模式下不提交隐藏成本字段：保留辅单位时原样保持，切回「仅按主单位」时由后端按原换算比自动折算，避免货值错乱
+      if (!privacyMode) {
+        payload.cost_price_by_sub_unit = cleanSubUnit && costBySub ? 1 : 0;
+        payload.cost_price = Number(costPrice) || 0;
+      }
+      await api.updateItem(item.id, payload);
       setFeedback({ type: 'ok', text: '货品信息已保存' });
       appToast.success('货品信息已保存');
       await loadDetail(item.id, true);
@@ -695,6 +699,19 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          const convRatio =
+                            ratioNum > 0 ? ratioNum : item.unit_ratio > 0 ? item.unit_ratio : 1;
+                          const toMainUnit = (raw: string) => {
+                            const n = Number(raw);
+                            return !Number.isNaN(n) && n > 0
+                              ? String(Math.round(n * convRatio * 100) / 100)
+                              : raw;
+                          };
+                          if (enableConversion && convRatio > 0) {
+                            if (saleBySub) setSalePrice((v) => toMainUnit(v));
+                            if (wholesaleBySub) setWholesalePrice((v) => toMainUnit(v));
+                            if (costBySub) setCostPrice((v) => toMainUnit(v));
+                          }
                           setEnableConversion(false);
                           setSaleBySub(false);
                           setCostBySub(false);
@@ -721,6 +738,12 @@ export const ItemDrawer: React.FC<ItemDrawerProps> = ({
                       </button>
                     </div>
                   </div>
+                  {privacyMode && !enableConversion && isPriceKindBySubUnit(item, 'cost') && (
+                    <div className="rounded-lg bg-amber-50/90 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 ring-1 ring-inset ring-amber-600/15">
+                      保存后将自动按 1{item.unit}={formatNumber(item.unit_ratio)}
+                      {item.sub_unit} 将隐藏成本折算为按{mainUnitLabel}计价，库存货值保持不变。
+                    </div>
+                  )}
                   {enableConversion && (
                     <div className="space-y-2">
                       <div className="grid grid-cols-2 gap-2.5">
