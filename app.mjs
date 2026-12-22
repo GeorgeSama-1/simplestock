@@ -82906,7 +82906,9 @@ var StockService = class {
     }
     const nextName = input2.name !== void 0 ? input2.name.trim() : existing.name;
     const py = buildPinyinIndex(nextName);
+    const nextUnit = input2.unit !== void 0 ? input2.unit.trim() || existing.unit : existing.unit;
     const nextSubUnit = input2.sub_unit !== void 0 ? input2.sub_unit.trim() : existing.sub_unit;
+    const nextUnitRatio = input2.unit_ratio !== void 0 ? Math.max(1e-4, input2.unit_ratio) : existing.unit_ratio;
     const hasSubUnit = nextSubUnit.length > 0;
     const requestedSaleBySub = input2.price_by_sub_unit !== void 0 ? input2.price_by_sub_unit : existing.price_by_sub_unit;
     const nextPriceBySub = requestedSaleBySub === 1 && hasSubUnit ? 1 : 0;
@@ -82914,9 +82916,44 @@ var StockService = class {
     const nextCostBySub = requestedCostBySub === 1 && hasSubUnit ? 1 : 0;
     const requestedWholesaleBySub = input2.wholesale_price_by_sub_unit !== void 0 ? input2.wholesale_price_by_sub_unit : existing.wholesale_price_by_sub_unit;
     const nextWholesaleBySub = requestedWholesaleBySub === 1 && hasSubUnit ? 1 : 0;
+    const nextPricingBase = {
+      unit: nextUnit,
+      sub_unit: nextSubUnit,
+      unit_ratio: nextUnitRatio
+    };
+    const resolvePriceOnUnitSwitch = (explicitPrice, existingPrice, oldBySub, newBySub) => {
+      if (explicitPrice !== void 0) {
+        return round2(Math.max(0, explicitPrice));
+      }
+      const oldMeta = getItemUnitPricing(existing, oldBySub);
+      const newMeta = getItemUnitPricing(nextPricingBase, newBySub);
+      if (oldMeta.isBySubUnit !== newMeta.isBySubUnit && existingPrice > 0) {
+        return round2(existingPrice * (oldMeta.priceRatio / newMeta.priceRatio));
+      }
+      return void 0;
+    };
+    const resolvedCostPrice = resolvePriceOnUnitSwitch(
+      input2.cost_price,
+      existing.cost_price,
+      existing.cost_price_by_sub_unit,
+      nextCostBySub
+    );
+    const resolvedSalePrice = resolvePriceOnUnitSwitch(
+      input2.sale_price,
+      existing.sale_price,
+      existing.price_by_sub_unit,
+      nextPriceBySub
+    );
+    const resolvedWholesalePrice = resolvePriceOnUnitSwitch(
+      input2.wholesale_price,
+      existing.wholesale_price,
+      existing.wholesale_price_by_sub_unit,
+      nextWholesaleBySub
+    );
     return this.repos.items.update(id, {
       ...input2,
       name: nextName,
+      unit: input2.unit !== void 0 ? nextUnit : void 0,
       sku_code: input2.sku_code !== void 0 ? input2.sku_code.trim() : void 0,
       sub_unit: input2.sub_unit !== void 0 ? nextSubUnit : void 0,
       price_by_sub_unit: nextPriceBySub,
@@ -82924,11 +82961,11 @@ var StockService = class {
       wholesale_price_by_sub_unit: nextWholesaleBySub,
       pinyin_full: py.pinyin_full,
       pinyin_initials: py.pinyin_initials,
-      cost_price: input2.cost_price !== void 0 ? round2(Math.max(0, input2.cost_price)) : void 0,
-      sale_price: input2.sale_price !== void 0 ? round2(Math.max(0, input2.sale_price)) : void 0,
-      wholesale_price: input2.wholesale_price !== void 0 ? round2(Math.max(0, input2.wholesale_price)) : void 0,
+      cost_price: resolvedCostPrice,
+      sale_price: resolvedSalePrice,
+      wholesale_price: resolvedWholesalePrice,
       min_stock: input2.min_stock !== void 0 ? round4(Math.max(0, input2.min_stock)) : void 0,
-      unit_ratio: input2.unit_ratio !== void 0 ? Math.max(1e-4, input2.unit_ratio) : void 0
+      unit_ratio: input2.unit_ratio !== void 0 ? nextUnitRatio : void 0
     });
   }
   /**
