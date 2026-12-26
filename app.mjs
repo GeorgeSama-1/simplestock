@@ -37175,6 +37175,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var SQLITE_HEADER = Buffer.from("SQLite format 3\0", "utf8");
+var SAFE_BACKUP_FILENAME_RE = /^[a-zA-Z0-9._-]+\.db$/;
 var DatabaseManager = class {
   constructor(options = {}) {
     this.db = null;
@@ -37360,6 +37361,11 @@ var DatabaseManager = class {
     this.ensureColumn("items", "is_archived", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("partners", "pinyin_full", "TEXT DEFAULT ''");
     this.ensureColumn("partners", "pinyin_initials", "TEXT DEFAULT ''");
+    this.ensureColumn("stock_orders", "is_voided", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("stock_orders", "void_reason", "TEXT DEFAULT ''");
+    this.ensureColumn("stock_orders", "voided_at", "TEXT DEFAULT ''");
+    this.ensureColumn("stock_orders", "ref_order_id", "INTEGER REFERENCES stock_orders(id) ON DELETE SET NULL");
+    this.ensureColumn("stock_orders", "order_tag", "TEXT DEFAULT ''");
     const locCount = db.prepare("SELECT COUNT(*) AS cnt FROM locations").get();
     if (locCount.cnt === 0) {
       db.prepare(
@@ -37401,6 +37407,96 @@ var DatabaseManager = class {
     const db = this.getConnection();
     const escapedPath = targetPath.replace(/'/g, "''");
     db.exec(`VACUUM INTO '${escapedPath}'`);
+    return targetPath;
+  }
+  listBackups() {
+    this.ensureDirectories();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(this.backupsDir);
+    } catch {
+      return [];
+    }
+    const list = [];
+    for (const filename of entries) {
+      if (!SAFE_BACKUP_FILENAME_RE.test(filename)) continue;
+      const fullPath = path.resolve(this.backupsDir, filename);
+      if (!fullPath.startsWith(this.backupsDir + path.sep)) continue;
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) continue;
+        const kind = filename.startsWith("auto-") ? "auto" : filename.startsWith("pre-restore-") ? "pre-restore" : "manual";
+        list.push({
+          filename,
+          size: stat.size,
+          created_at: stat.mtime.toISOString(),
+          kind
+        });
+      } catch {
+      }
+    }
+    return list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+  createNamedBackup(prefix) {
+    this.ensureDirectories();
+    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const filename = `${prefix}-${stamp}-${crypto2.randomUUID().slice(0, 4)}.db`;
+    const targetPath = path.resolve(this.backupsDir, filename);
+    if (!targetPath.startsWith(this.backupsDir + path.sep)) {
+      throw new Error("Invalid backup path");
+    }
+    const escapedPath = targetPath.replace(/'/g, "''");
+    this.getConnection().exec(`VACUUM INTO '${escapedPath}'`);
+    const stat = fs.statSync(targetPath);
+    return {
+      filename,
+      size: stat.size,
+      created_at: stat.mtime.toISOString(),
+      kind: prefix
+    };
+  }
+  createAutoBackupIfDue(intervalHours = 24, keepAuto = 7) {
+    try {
+      const db = this.getConnection();
+      const hasData = db.prepare(
+        "SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM stock_orders) AS total"
+      ).get();
+      if (!hasData || Number(hasData.total || 0) === 0) {
+        return null;
+      }
+      const existing = this.listBackups().filter((b) => b.kind === "auto");
+      if (existing.length > 0) {
+        const latestMs = Date.parse(existing[0].created_at);
+        if (!Number.isNaN(latestMs) && Date.now() - latestMs < intervalHours * 3600 * 1e3) {
+          return null;
+        }
+      }
+      const created = this.createNamedBackup("auto");
+      const allAuto = this.listBackups().filter((b) => b.kind === "auto");
+      for (const stale of allAuto.slice(keepAuto)) {
+        const p = this.resolveBackupFilePath(stale.filename);
+        if (p) {
+          try {
+            fs.unlinkSync(p);
+          } catch {
+          }
+        }
+      }
+      return created;
+    } catch {
+      return null;
+    }
+  }
+  resolveBackupFilePath(filename) {
+    if (!SAFE_BACKUP_FILENAME_RE.test(filename)) return null;
+    const targetPath = path.resolve(this.backupsDir, filename);
+    if (!targetPath.startsWith(this.backupsDir + path.sep)) return null;
+    if (!fs.existsSync(targetPath)) return null;
+    try {
+      if (!fs.statSync(targetPath).isFile()) return null;
+    } catch {
+      return null;
+    }
     return targetPath;
   }
   /**
@@ -57224,7 +57320,9 @@ var ItemRepository = class {
     const db = this.dbManager.getConnection();
     const clauses = [];
     const params = [];
-    if (!filter.includeArchived) {
+    if (filter.archivedOnly || filter.status === "archived") {
+      clauses.push("i.is_archived = 1");
+    } else if (!filter.includeArchived) {
       clauses.push("i.is_archived = 0");
     }
     if (filter.locationId !== void 0 && !Number.isNaN(filter.locationId)) {
@@ -57412,6 +57510,19 @@ var ItemRepository = class {
       "UPDATE items SET is_archived = 1, updated_at = datetime('now', 'localtime') WHERE id = ?"
     ).run(id);
     return Number(res.changes) > 0;
+  }
+  restore(id) {
+    const db = this.dbManager.getConnection();
+    const res = db.prepare(
+      "UPDATE items SET is_archived = 0, updated_at = datetime('now', 'localtime') WHERE id = ?"
+    ).run(id);
+    if (Number(res.changes) === 0) return null;
+    return this.findById(id);
+  }
+  countArchived() {
+    const db = this.dbManager.getConnection();
+    const row = db.prepare("SELECT COUNT(*) AS cnt FROM items WHERE is_archived = 1").get();
+    return Number(row?.cnt || 0);
   }
   getCategories() {
     const db = this.dbManager.getConnection();
@@ -57640,8 +57751,7 @@ var MovementRepository = class {
       `
     ).all(orderId);
   }
-  findAll(filter = {}) {
-    const db = this.dbManager.getConnection();
+  buildWhere(filter) {
     const clauses = [];
     const params = [];
     if (filter.itemId !== void 0 && !Number.isNaN(filter.itemId)) {
@@ -57680,7 +57790,13 @@ var MovementRepository = class {
       params.push(kw, kw, kw, kw, kw, kw, kw, kw);
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const limitSql = filter.limit ? `LIMIT ${Math.max(1, Math.min(2e3, filter.limit))}` : "LIMIT 500";
+    return { whereSql, params };
+  }
+  findAll(filter = {}) {
+    const db = this.dbManager.getConnection();
+    const { whereSql, params } = this.buildWhere(filter);
+    const limit = filter.limit ? Math.max(1, Math.min(2e3, filter.limit)) : 500;
+    const offset = filter.offset && filter.offset > 0 ? Math.floor(filter.offset) : 0;
     return db.prepare(
       `
         SELECT
@@ -57697,24 +57813,67 @@ var MovementRepository = class {
         LEFT JOIN locations l ON l.id = m.location_id
         ${whereSql}
         ORDER BY m.created_at DESC, m.id DESC
-        ${limitSql}
+        LIMIT ? OFFSET ?
       `
-    ).all(...params);
+    ).all(...params, limit, offset);
+  }
+  findAllWithTotal(filter = {}) {
+    const db = this.dbManager.getConnection();
+    const { whereSql, params } = this.buildWhere(filter);
+    const limit = filter.limit ? Math.max(1, Math.min(2e3, filter.limit)) : 100;
+    const offset = filter.offset && filter.offset > 0 ? Math.floor(filter.offset) : 0;
+    const countRow = db.prepare(
+      `
+        SELECT COUNT(*) AS cnt
+        FROM stock_movements m
+        LEFT JOIN stock_orders o ON o.id = m.order_id
+        JOIN items i ON i.id = m.item_id
+        ${whereSql}
+      `
+    ).get(...params);
+    const total = Number(countRow?.cnt || 0);
+    const rows = db.prepare(
+      `
+        SELECT
+          m.*,
+          o.order_no,
+          i.name AS item_name,
+          i.sku_code,
+          i.spec,
+          i.unit,
+          l.name AS location_name
+        FROM stock_movements m
+        LEFT JOIN stock_orders o ON o.id = m.order_id
+        JOIN items i ON i.id = m.item_id
+        LEFT JOIN locations l ON l.id = m.location_id
+        ${whereSql}
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT ? OFFSET ?
+      `
+    ).all(...params, limit, offset);
+    return {
+      rows,
+      total,
+      hasMore: offset + rows.length < total
+    };
   }
 };
 
 // server/src/repositories/order.repository.ts
+function round2(n) {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
 var OrderRepository = class {
   constructor(dbManager) {
     this.dbManager = dbManager;
   }
-  getNextOrderNo(orderType, dateStr) {
+  getNextOrderNo(orderType, dateStr, prefixOverride) {
     const db = this.dbManager.getConnection();
     const now = /* @__PURE__ */ new Date();
     const ymd = dateStr ? dateStr.replace(/-/g, "").slice(0, 8) : `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(
       now.getDate()
     ).padStart(2, "0")}`;
-    const prefix = `${orderType}-${ymd}-`;
+    const prefix = `${prefixOverride || orderType}-${ymd}-`;
     const rows = db.prepare("SELECT order_no FROM stock_orders WHERE order_no LIKE ?").all(`${prefix}%`);
     let maxSeq = 0;
     for (const r of rows) {
@@ -57726,16 +57885,20 @@ var OrderRepository = class {
   }
   create(record2) {
     const db = this.dbManager.getConnection();
+    const orderTag = record2.order_tag ?? "";
+    const refOrderId = record2.ref_order_id ?? null;
     const res = record2.created_at ? db.prepare(
       `
             INSERT INTO stock_orders (
-              order_no, order_type, partner_id, partner_name,
+              order_no, order_type, order_tag, ref_order_id, partner_id, partner_name,
               total_amount, paid_amount, payment_status, note, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `
     ).run(
       record2.order_no,
       record2.order_type,
+      orderTag,
+      refOrderId,
       record2.partner_id,
       record2.partner_name,
       record2.total_amount,
@@ -57746,13 +57909,15 @@ var OrderRepository = class {
     ) : db.prepare(
       `
             INSERT INTO stock_orders (
-              order_no, order_type, partner_id, partner_name,
+              order_no, order_type, order_tag, ref_order_id, partner_id, partner_name,
               total_amount, paid_amount, payment_status, note
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `
     ).run(
       record2.order_no,
       record2.order_type,
+      orderTag,
+      refOrderId,
       record2.partner_id,
       record2.partner_name,
       record2.total_amount,
@@ -57767,17 +57932,19 @@ var OrderRepository = class {
     const row = db.prepare("SELECT * FROM stock_orders WHERE id = ?").get(id);
     return row ?? null;
   }
-  findAll(filter = {}) {
-    const db = this.dbManager.getConnection();
+  buildWhere(filter) {
     const clauses = [];
     const params = [];
+    if (filter.includeVoided === false) {
+      clauses.push("COALESCE(o.is_voided, 0) = 0");
+    }
     if (filter.orderType && filter.orderType !== "ALL") {
       clauses.push("o.order_type = ?");
       params.push(filter.orderType);
     }
     if (filter.paymentStatus && filter.paymentStatus !== "ALL") {
       if (filter.paymentStatus === "OPEN") {
-        clauses.push("o.payment_status IN ('UNPAID', 'PARTIAL')");
+        clauses.push("o.payment_status IN ('UNPAID', 'PARTIAL') AND COALESCE(o.is_voided, 0) = 0");
       } else {
         clauses.push("o.payment_status = ?");
         params.push(filter.paymentStatus);
@@ -57808,7 +57975,13 @@ var OrderRepository = class {
       params.push(kw, kw, kw, kw, kw, kw);
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const limitSql = filter.limit ? `LIMIT ${Math.max(1, Math.min(500, filter.limit))}` : "LIMIT 300";
+    return { whereSql, params };
+  }
+  findAll(filter = {}) {
+    const db = this.dbManager.getConnection();
+    const { whereSql, params } = this.buildWhere(filter);
+    const limit = filter.limit ? Math.max(1, Math.min(1e3, filter.limit)) : 300;
+    const offset = filter.offset && filter.offset > 0 ? Math.floor(filter.offset) : 0;
     return db.prepare(
       `
         SELECT
@@ -57818,9 +57991,34 @@ var OrderRepository = class {
         FROM stock_orders o
         ${whereSql}
         ORDER BY o.created_at DESC, o.id DESC
-        ${limitSql}
+        LIMIT ? OFFSET ?
       `
-    ).all(...params);
+    ).all(...params, limit, offset);
+  }
+  findAllWithTotal(filter = {}) {
+    const db = this.dbManager.getConnection();
+    const { whereSql, params } = this.buildWhere(filter);
+    const limit = filter.limit ? Math.max(1, Math.min(1e3, filter.limit)) : 50;
+    const offset = filter.offset && filter.offset > 0 ? Math.floor(filter.offset) : 0;
+    const countRow = db.prepare(`SELECT COUNT(*) AS cnt FROM stock_orders o ${whereSql}`).get(...params);
+    const total = Number(countRow?.cnt || 0);
+    const rows = db.prepare(
+      `
+        SELECT
+          o.*,
+          (SELECT COUNT(*) FROM stock_movements m WHERE m.order_id = o.id) AS item_count,
+          COALESCE((SELECT SUM(ABS(m.qty_change)) FROM stock_movements m WHERE m.order_id = o.id), 0) AS total_qty
+        FROM stock_orders o
+        ${whereSql}
+        ORDER BY o.created_at DESC, o.id DESC
+        LIMIT ? OFFSET ?
+      `
+    ).all(...params, limit, offset);
+    return {
+      rows,
+      total,
+      hasMore: offset + rows.length < total
+    };
   }
   updatePayment(id, paidAmount, status) {
     const db = this.dbManager.getConnection();
@@ -57828,6 +58026,84 @@ var OrderRepository = class {
       "UPDATE stock_orders SET paid_amount = ?, payment_status = ? WHERE id = ?"
     ).run(paidAmount, status, id);
     return this.findById(id);
+  }
+  markVoided(id, reason) {
+    const db = this.dbManager.getConnection();
+    db.prepare(
+      `UPDATE stock_orders
+       SET is_voided = 1, void_reason = ?, voided_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(reason, id);
+    return this.findById(id);
+  }
+  hasLinkedReturns(orderId) {
+    const db = this.dbManager.getConnection();
+    const row = db.prepare(
+      `SELECT COUNT(*) AS cnt
+         FROM stock_orders
+         WHERE ref_order_id = ?
+           AND order_tag IN ('SALES_RETURN', 'PURCHASE_RETURN')
+           AND COALESCE(is_voided, 0) = 0`
+    ).get(orderId);
+    return Number(row?.cnt || 0) > 0;
+  }
+  getReturnedQtyByItem(orderId) {
+    const db = this.dbManager.getConnection();
+    const rows = db.prepare(
+      `SELECT m.item_id, COALESCE(SUM(ABS(m.qty_change)), 0) AS returned_qty
+         FROM stock_movements m
+         JOIN stock_orders o ON o.id = m.order_id
+         WHERE o.ref_order_id = ?
+           AND o.order_tag IN ('SALES_RETURN', 'PURCHASE_RETURN')
+           AND COALESCE(o.is_voided, 0) = 0
+         GROUP BY m.item_id`
+    ).all(orderId);
+    const map3 = {};
+    for (const r of rows) {
+      map3[r.item_id] = Number(r.returned_qty || 0);
+    }
+    return map3;
+  }
+  findUnpaidByPartner(partnerId, orderType) {
+    const db = this.dbManager.getConnection();
+    return db.prepare(
+      `SELECT *
+         FROM stock_orders
+         WHERE partner_id = ?
+           AND order_type = ?
+           AND COALESCE(is_voided, 0) = 0
+           AND payment_status IN ('UNPAID', 'PARTIAL')
+         ORDER BY created_at ASC, id ASC`
+    ).all(partnerId, orderType);
+  }
+  getPartnerLastPrices(partnerId, orderType) {
+    const db = this.dbManager.getConnection();
+    return db.prepare(
+      `
+        SELECT
+          m.item_id,
+          m.unit_price,
+          m.price_unit,
+          COALESCE(NULLIF(m.price_ratio, 0), 1) AS price_ratio,
+          m.created_at
+        FROM stock_movements m
+        JOIN stock_orders o ON o.id = m.order_id
+        WHERE o.partner_id = ?
+          AND o.order_type = ?
+          AND COALESCE(o.is_voided, 0) = 0
+          AND m.id = (
+            SELECT m2.id
+            FROM stock_movements m2
+            JOIN stock_orders o2 ON o2.id = m2.order_id
+            WHERE o2.partner_id = ?
+              AND o2.order_type = ?
+              AND COALESCE(o2.is_voided, 0) = 0
+              AND m2.item_id = m.item_id
+            ORDER BY m2.created_at DESC, m2.id DESC
+            LIMIT 1
+          )
+      `
+    ).all(partnerId, orderType, partnerId, orderType);
   }
   getDashboardStats() {
     const db = this.dbManager.getConnection();
@@ -57851,47 +58127,67 @@ var OrderRepository = class {
       `
         SELECT
           date('now', 'localtime') AS today_date,
-          COALESCE(ROUND(SUM(total_amount), 2), 0) AS today_sales,
-          COALESCE(ROUND(SUM(paid_amount), 2), 0) AS today_paid,
-          COUNT(*) AS today_out_orders
+          COALESCE(ROUND(SUM(CASE WHEN order_type = 'OUT' THEN total_amount WHEN order_tag = 'SALES_RETURN' THEN -total_amount ELSE 0 END), 2), 0) AS today_sales,
+          COALESCE(ROUND(SUM(CASE WHEN order_type = 'OUT' THEN paid_amount ELSE 0 END), 2), 0) AS today_paid,
+          SUM(CASE WHEN order_type = 'OUT' THEN 1 ELSE 0 END) AS today_out_orders
         FROM stock_orders
-        WHERE order_type = 'OUT'
+        WHERE COALESCE(is_voided, 0) = 0
+          AND (order_type = 'OUT' OR order_tag = 'SALES_RETURN')
           AND date(created_at) = date('now', 'localtime')
       `
     ).get();
     const todayCostRow = db.prepare(
       `
         SELECT
-          COALESCE(ROUND(SUM(m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)), 2), 0) AS today_cost,
-          COALESCE(ROUND(SUM(ABS(m.qty_change)), 4), 0) AS today_out_qty
+          COALESCE(ROUND(SUM(
+            CASE
+              WHEN o.order_type = 'OUT' THEN m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              WHEN o.order_tag = 'SALES_RETURN' THEN -m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              ELSE 0
+            END
+          ), 2), 0) AS today_cost,
+          COALESCE(ROUND(SUM(CASE WHEN o.order_type = 'OUT' THEN ABS(m.qty_change) ELSE 0 END), 4), 0) AS today_out_qty
         FROM stock_movements m
         JOIN stock_orders o ON o.id = m.order_id
-        WHERE o.order_type = 'OUT'
+        WHERE COALESCE(o.is_voided, 0) = 0
+          AND (o.order_type = 'OUT' OR o.order_tag = 'SALES_RETURN')
           AND date(o.created_at) = date('now', 'localtime')
       `
     ).get();
     const todaySales = Number(todaySalesRow.today_sales || 0);
     const todayCost = Number(todayCostRow.today_cost || 0);
-    const todayProfit = Math.round((todaySales - todayCost + Number.EPSILON) * 100) / 100;
+    const todayProfit = round2(todaySales - todayCost);
     const monthSalesRow = db.prepare(
       `
         SELECT
-          COALESCE(ROUND(SUM(total_amount), 2), 0) AS monthly_sales,
-          COUNT(*) AS monthly_out_orders
+          COALESCE(ROUND(SUM(CASE WHEN order_type = 'OUT' THEN total_amount WHEN order_tag = 'SALES_RETURN' THEN -total_amount ELSE 0 END), 2), 0) AS monthly_sales,
+          SUM(CASE WHEN order_type = 'OUT' THEN 1 ELSE 0 END) AS monthly_out_orders
         FROM stock_orders
-        WHERE order_type = 'OUT'
+        WHERE COALESCE(is_voided, 0) = 0
+          AND (order_type = 'OUT' OR order_tag = 'SALES_RETURN')
           AND strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now', 'localtime')
       `
     ).get();
-    const monthProfitRow = db.prepare(
+    const monthCostRow = db.prepare(
       `
         SELECT
-          COALESCE(ROUND(SUM((unit_price - cost_snapshot) * ABS(qty_change) * COALESCE(NULLIF(price_ratio, 0), 1)), 2), 0) AS monthly_profit
-        FROM stock_movements
-        WHERE move_type = 'OUT'
-          AND strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now', 'localtime')
+          COALESCE(ROUND(SUM(
+            CASE
+              WHEN o.order_type = 'OUT' THEN m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              WHEN o.order_tag = 'SALES_RETURN' THEN -m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              ELSE 0
+            END
+          ), 2), 0) AS monthly_cost
+        FROM stock_movements m
+        JOIN stock_orders o ON o.id = m.order_id
+        WHERE COALESCE(o.is_voided, 0) = 0
+          AND (o.order_type = 'OUT' OR o.order_tag = 'SALES_RETURN')
+          AND strftime('%Y-%m', o.created_at) = strftime('%Y-%m', 'now', 'localtime')
       `
     ).get();
+    const monthlySales = Number(monthSalesRow.monthly_sales || 0);
+    const monthlyCost = Number(monthCostRow.monthly_cost || 0);
+    const monthlyProfit = round2(monthlySales - monthlyCost);
     const creditRow = db.prepare(
       `
         SELECT
@@ -57899,7 +58195,8 @@ var OrderRepository = class {
           COALESCE(ROUND(SUM(CASE WHEN order_type = 'IN' THEN total_amount - paid_amount ELSE 0 END), 2), 0) AS total_payable,
           COUNT(*) AS unpaid_order_count
         FROM stock_orders
-        WHERE payment_status IN ('UNPAID', 'PARTIAL')
+        WHERE COALESCE(is_voided, 0) = 0
+          AND payment_status IN ('UNPAID', 'PARTIAL')
       `
     ).get();
     return {
@@ -57916,12 +58213,279 @@ var OrderRepository = class {
       today_profit: todayProfit,
       today_out_orders: Number(todaySalesRow.today_out_orders || 0),
       today_out_qty: Number(todayCostRow.today_out_qty || 0),
-      monthly_sales: Number(monthSalesRow.monthly_sales || 0),
+      monthly_sales: monthlySales,
       monthly_out_orders: Number(monthSalesRow.monthly_out_orders || 0),
-      monthly_profit: Number(monthProfitRow.monthly_profit || 0),
+      monthly_profit: monthlyProfit,
       total_receivable: Number(creditRow.total_receivable || 0),
       total_payable: Number(creditRow.total_payable || 0),
       unpaid_order_count: Number(creditRow.unpaid_order_count || 0)
+    };
+  }
+  getReportSummary(startDate, endDate) {
+    const db = this.dbManager.getConnection();
+    const startTs = `${startDate} 00:00:00`;
+    const endTs = `${endDate} 23:59:59`;
+    const orderAgg = db.prepare(
+      `
+        SELECT
+          COALESCE(ROUND(SUM(CASE WHEN order_type = 'OUT' THEN total_amount ELSE 0 END), 2), 0) AS sales_total,
+          COALESCE(ROUND(SUM(CASE WHEN order_tag = 'SALES_RETURN' THEN total_amount ELSE 0 END), 2), 0) AS return_total,
+          SUM(CASE WHEN order_type = 'OUT' THEN 1 ELSE 0 END) AS out_orders,
+          SUM(CASE WHEN order_tag = 'SALES_RETURN' THEN 1 ELSE 0 END) AS return_orders,
+          COALESCE(ROUND(SUM(CASE WHEN order_type = 'IN' THEN total_amount ELSE 0 END), 2), 0) AS in_total,
+          SUM(CASE WHEN order_type = 'IN' THEN 1 ELSE 0 END) AS in_orders,
+          COALESCE(ROUND(SUM(CASE WHEN order_type = 'OUT' THEN paid_amount ELSE 0 END), 2), 0) AS collected_total,
+          COALESCE(ROUND(SUM(CASE WHEN order_type = 'OUT' THEN MAX(0, total_amount - paid_amount) ELSE 0 END), 2), 0) AS unpaid_added
+        FROM stock_orders
+        WHERE COALESCE(is_voided, 0) = 0
+          AND created_at >= ?
+          AND created_at <= ?
+      `
+    ).get(startTs, endTs);
+    const costAgg = db.prepare(
+      `
+        SELECT
+          COALESCE(ROUND(SUM(
+            CASE
+              WHEN o.order_type = 'OUT' THEN m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              WHEN o.order_tag = 'SALES_RETURN' THEN -m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              ELSE 0
+            END
+          ), 2), 0) AS net_cost
+        FROM stock_movements m
+        JOIN stock_orders o ON o.id = m.order_id
+        WHERE COALESCE(o.is_voided, 0) = 0
+          AND (o.order_type = 'OUT' OR o.order_tag = 'SALES_RETURN')
+          AND o.created_at >= ?
+          AND o.created_at <= ?
+      `
+    ).get(startTs, endTs);
+    const salesTotal = Number(orderAgg?.sales_total || 0);
+    const returnTotal = Number(orderAgg?.return_total || 0);
+    const netSales = round2(salesTotal - returnTotal);
+    const netCost = Number(costAgg?.net_cost || 0);
+    const netProfit = round2(netSales - netCost);
+    const dailySalesRows = db.prepare(
+      `
+        SELECT
+          date(created_at) AS dt,
+          COALESCE(ROUND(SUM(CASE WHEN order_type = 'OUT' THEN total_amount WHEN order_tag = 'SALES_RETURN' THEN -total_amount ELSE 0 END), 2), 0) AS sales,
+          SUM(CASE WHEN order_type = 'OUT' THEN 1 ELSE 0 END) AS orders
+        FROM stock_orders
+        WHERE COALESCE(is_voided, 0) = 0
+          AND (order_type = 'OUT' OR order_tag = 'SALES_RETURN')
+          AND created_at >= ?
+          AND created_at <= ?
+        GROUP BY date(created_at)
+        ORDER BY dt ASC
+      `
+    ).all(startTs, endTs);
+    const dailyCostRows = db.prepare(
+      `
+        SELECT
+          date(o.created_at) AS dt,
+          COALESCE(ROUND(SUM(
+            CASE
+              WHEN o.order_type = 'OUT' THEN m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              WHEN o.order_tag = 'SALES_RETURN' THEN -m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              ELSE 0
+            END
+          ), 2), 0) AS cost
+        FROM stock_movements m
+        JOIN stock_orders o ON o.id = m.order_id
+        WHERE COALESCE(o.is_voided, 0) = 0
+          AND (o.order_type = 'OUT' OR o.order_tag = 'SALES_RETURN')
+          AND o.created_at >= ?
+          AND o.created_at <= ?
+        GROUP BY date(o.created_at)
+      `
+    ).all(startTs, endTs);
+    const costByDate = /* @__PURE__ */ new Map();
+    for (const r of dailyCostRows) {
+      costByDate.set(r.dt, Number(r.cost || 0));
+    }
+    const dailyTrend = dailySalesRows.map((r) => {
+      const s = Number(r.sales || 0);
+      const c = costByDate.get(r.dt) ?? 0;
+      return {
+        date: r.dt,
+        sales: s,
+        cost: c,
+        profit: round2(s - c),
+        orders: Number(r.orders || 0)
+      };
+    });
+    const topItemsRaw = db.prepare(
+      `
+        SELECT
+          i.id AS item_id,
+          i.name AS item_name,
+          COALESCE(i.sku_code, '') AS sku_code,
+          i.unit AS unit,
+          COALESCE(ROUND(SUM(CASE WHEN o.order_type = 'OUT' THEN ABS(m.qty_change) WHEN o.order_tag = 'SALES_RETURN' THEN -ABS(m.qty_change) ELSE 0 END), 4), 0) AS total_qty,
+          COALESCE(ROUND(SUM(CASE WHEN o.order_type = 'OUT' THEN m.line_amount WHEN o.order_tag = 'SALES_RETURN' THEN -m.line_amount ELSE 0 END), 2), 0) AS total_sales,
+          COALESCE(ROUND(SUM(
+            CASE
+              WHEN o.order_type = 'OUT' THEN m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              WHEN o.order_tag = 'SALES_RETURN' THEN -m.cost_snapshot * ABS(m.qty_change) * COALESCE(NULLIF(m.price_ratio, 0), 1)
+              ELSE 0
+            END
+          ), 2), 0) AS total_cost
+        FROM stock_movements m
+        JOIN stock_orders o ON o.id = m.order_id
+        JOIN items i ON i.id = m.item_id
+        WHERE COALESCE(o.is_voided, 0) = 0
+          AND (o.order_type = 'OUT' OR o.order_tag = 'SALES_RETURN')
+          AND o.created_at >= ?
+          AND o.created_at <= ?
+        GROUP BY i.id
+        HAVING total_sales > 0 OR total_qty > 0
+        ORDER BY total_sales DESC
+        LIMIT 10
+      `
+    ).all(startTs, endTs);
+    const topItems = topItemsRaw.map((r) => ({
+      ...r,
+      total_qty: Number(r.total_qty || 0),
+      total_sales: Number(r.total_sales || 0),
+      total_cost: Number(r.total_cost || 0),
+      total_profit: round2(Number(r.total_sales || 0) - Number(r.total_cost || 0))
+    }));
+    const topCustomers = db.prepare(
+      `
+        SELECT
+          o.partner_id,
+          COALESCE(NULLIF(o.partner_name, ''), '\u6563\u5BA2 / \u96F6\u552E') AS partner_name,
+          SUM(CASE WHEN o.order_type = 'OUT' THEN 1 ELSE 0 END) AS order_count,
+          COALESCE(ROUND(SUM(CASE WHEN o.order_type = 'OUT' THEN o.total_amount WHEN o.order_tag = 'SALES_RETURN' THEN -o.total_amount ELSE 0 END), 2), 0) AS total_sales,
+          COALESCE(ROUND(SUM(CASE WHEN o.order_type = 'OUT' THEN MAX(0, o.total_amount - o.paid_amount) ELSE 0 END), 2), 0) AS unpaid_amount
+        FROM stock_orders o
+        WHERE COALESCE(o.is_voided, 0) = 0
+          AND (o.order_type = 'OUT' OR o.order_tag = 'SALES_RETURN')
+          AND o.created_at >= ?
+          AND o.created_at <= ?
+        GROUP BY COALESCE(o.partner_id, -1), COALESCE(NULLIF(o.partner_name, ''), '\u6563\u5BA2 / \u96F6\u552E')
+        HAVING total_sales > 0
+        ORDER BY total_sales DESC
+        LIMIT 10
+      `
+    ).all(startTs, endTs);
+    return {
+      start_date: startDate,
+      end_date: endDate,
+      summary: {
+        sales_total: salesTotal,
+        return_total: returnTotal,
+        net_sales: netSales,
+        net_cost: netCost,
+        net_profit: netProfit,
+        out_orders: Number(orderAgg?.out_orders || 0),
+        return_orders: Number(orderAgg?.return_orders || 0),
+        in_total: Number(orderAgg?.in_total || 0),
+        in_orders: Number(orderAgg?.in_orders || 0),
+        collected_total: Number(orderAgg?.collected_total || 0),
+        unpaid_added: Number(orderAgg?.unpaid_added || 0)
+      },
+      daily_trend: dailyTrend,
+      top_items: topItems,
+      top_customers: topCustomers.map((c) => ({
+        partner_id: c.partner_id,
+        partner_name: c.partner_name,
+        order_count: Number(c.order_count || 0),
+        total_sales: Number(c.total_sales || 0),
+        unpaid_amount: Number(c.unpaid_amount || 0)
+      }))
+    };
+  }
+  getPartnerStatement(partnerId, startDate, endDate, onlyUnpaid = false) {
+    const db = this.dbManager.getConnection();
+    const partner = db.prepare(
+      `
+        SELECT
+          p.*,
+          COALESCE((
+            SELECT ROUND(SUM(o.total_amount - o.paid_amount), 2)
+            FROM stock_orders o
+            WHERE o.partner_id = p.id
+              AND COALESCE(o.is_voided, 0) = 0
+              AND o.order_type = 'OUT'
+              AND o.payment_status IN ('UNPAID', 'PARTIAL')
+          ), 0) AS receivable_amount,
+          COALESCE((
+            SELECT ROUND(SUM(o.total_amount - o.paid_amount), 2)
+            FROM stock_orders o
+            WHERE o.partner_id = p.id
+              AND COALESCE(o.is_voided, 0) = 0
+              AND o.order_type = 'IN'
+              AND o.payment_status IN ('UNPAID', 'PARTIAL')
+          ), 0) AS payable_amount,
+          COALESCE((
+            SELECT COUNT(*) FROM stock_orders o WHERE o.partner_id = p.id AND COALESCE(o.is_voided, 0) = 0
+          ), 0) AS order_count
+        FROM partners p
+        WHERE p.id = ?
+      `
+    ).get(partnerId);
+    if (!partner) return null;
+    const clauses = [
+      "o.partner_id = ?",
+      "COALESCE(o.is_voided, 0) = 0",
+      "(o.order_type IN ('OUT', 'IN') OR o.order_tag IN ('SALES_RETURN', 'PURCHASE_RETURN'))"
+    ];
+    const params = [partnerId];
+    if (onlyUnpaid) {
+      clauses.push("o.payment_status IN ('UNPAID', 'PARTIAL')");
+    }
+    if (startDate && startDate.trim()) {
+      clauses.push("o.created_at >= ?");
+      params.push(`${startDate.trim()} 00:00:00`);
+    }
+    if (endDate && endDate.trim()) {
+      clauses.push("o.created_at <= ?");
+      params.push(`${endDate.trim()} 23:59:59`);
+    }
+    const orders = db.prepare(
+      `
+        SELECT
+          o.*,
+          (SELECT COUNT(*) FROM stock_movements m WHERE m.order_id = o.id) AS item_count,
+          COALESCE((SELECT SUM(ABS(m.qty_change)) FROM stock_movements m WHERE m.order_id = o.id), 0) AS total_qty
+        FROM stock_orders o
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY o.created_at ASC, o.id ASC
+      `
+    ).all(...params);
+    let salesTotal = 0;
+    let purchaseTotal = 0;
+    let returnTotal = 0;
+    let paidTotal = 0;
+    let unpaidTotal = 0;
+    for (const o of orders) {
+      if (o.order_type === "OUT") {
+        salesTotal = round2(salesTotal + o.total_amount);
+        paidTotal = round2(paidTotal + o.paid_amount);
+        unpaidTotal = round2(unpaidTotal + Math.max(0, o.total_amount - o.paid_amount));
+      } else if (o.order_type === "IN") {
+        purchaseTotal = round2(purchaseTotal + o.total_amount);
+        paidTotal = round2(paidTotal + o.paid_amount);
+        unpaidTotal = round2(unpaidTotal + Math.max(0, o.total_amount - o.paid_amount));
+      } else if (o.order_tag === "SALES_RETURN" || o.order_tag === "PURCHASE_RETURN") {
+        returnTotal = round2(returnTotal + o.total_amount);
+      }
+    }
+    return {
+      partner,
+      start_date: startDate || "",
+      end_date: endDate || "",
+      summary: {
+        order_count: orders.length,
+        sales_total: salesTotal,
+        purchase_total: purchaseTotal,
+        return_total: returnTotal,
+        paid_total: paidTotal,
+        unpaid_total: unpaidTotal
+      },
+      orders
     };
   }
 };
@@ -57962,6 +58526,7 @@ var PartnerRepository = class {
             FROM stock_orders o
             WHERE o.partner_id = p.id
               AND o.order_type = 'OUT'
+              AND COALESCE(o.is_voided, 0) = 0
               AND o.payment_status IN ('UNPAID', 'PARTIAL')
           ), 0) AS receivable_amount,
           COALESCE((
@@ -57969,12 +58534,14 @@ var PartnerRepository = class {
             FROM stock_orders o
             WHERE o.partner_id = p.id
               AND o.order_type = 'IN'
+              AND COALESCE(o.is_voided, 0) = 0
               AND o.payment_status IN ('UNPAID', 'PARTIAL')
           ), 0) AS payable_amount,
           COALESCE((
             SELECT COUNT(*)
             FROM stock_orders o
             WHERE o.partner_id = p.id
+              AND COALESCE(o.is_voided, 0) = 0
           ), 0) AS order_count
         FROM partners p
         ${whereSql}
@@ -58172,6 +58739,24 @@ var SettingsRepository = class {
       `).run(String(nextVersion));
       return nextVersion;
     });
+  }
+  getLastBackupAt() {
+    const db = this.dbManager.getConnection();
+    const row = db.prepare("SELECT value FROM app_settings WHERE key = ?").get("last_backup_at");
+    const val = row?.value?.trim();
+    return val ? val : null;
+  }
+  setLastBackupAt(isoTimestamp) {
+    const ts = isoTimestamp || (/* @__PURE__ */ new Date()).toISOString();
+    const db = this.dbManager.getConnection();
+    db.prepare(`
+      INSERT INTO app_settings (key, value, updated_at)
+      VALUES ('last_backup_at', ?, datetime('now', 'localtime'))
+      ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_at = datetime('now', 'localtime')
+    `).run(ts);
+    return ts;
   }
 };
 
@@ -82740,7 +83325,7 @@ var AppError = class extends Error {
     this.name = "AppError";
   }
 };
-function round2(n) {
+function round22(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 function round4(n) {
@@ -82837,9 +83422,9 @@ var StockService = class {
         price_by_sub_unit: priceBySubUnit,
         cost_price_by_sub_unit: costPriceBySubUnit,
         wholesale_price_by_sub_unit: wholesalePriceBySubUnit,
-        cost_price: round2(Math.max(0, input2.cost_price ?? 0)),
-        sale_price: round2(Math.max(0, input2.sale_price ?? 0)),
-        wholesale_price: round2(Math.max(0, input2.wholesale_price ?? 0)),
+        cost_price: round22(Math.max(0, input2.cost_price ?? 0)),
+        sale_price: round22(Math.max(0, input2.sale_price ?? 0)),
+        wholesale_price: round22(Math.max(0, input2.wholesale_price ?? 0)),
         min_stock: round4(Math.max(0, input2.min_stock ?? 0)),
         location_id: locationId,
         note: (input2.note ?? "").trim()
@@ -82848,7 +83433,7 @@ var StockService = class {
       if (initialQty > 0) {
         const costPricing = getItemUnitPricing(created, created.cost_price_by_sub_unit);
         const orderNo = this.repos.orders.getNextOrderNo("ADJUST");
-        const lineAmount = round2(initialQty * costPricing.priceRatio * created.cost_price);
+        const lineAmount = round22(initialQty * costPricing.priceRatio * created.cost_price);
         const order2 = this.repos.orders.create({
           order_no: orderNo,
           order_type: "ADJUST",
@@ -82923,12 +83508,12 @@ var StockService = class {
     };
     const resolvePriceOnUnitSwitch = (explicitPrice, existingPrice, oldBySub, newBySub) => {
       if (explicitPrice !== void 0) {
-        return round2(Math.max(0, explicitPrice));
+        return round22(Math.max(0, explicitPrice));
       }
       const oldMeta = getItemUnitPricing(existing, oldBySub);
       const newMeta = getItemUnitPricing(nextPricingBase, newBySub);
       if (oldMeta.isBySubUnit !== newMeta.isBySubUnit && existingPrice > 0) {
-        return round2(existingPrice * (oldMeta.priceRatio / newMeta.priceRatio));
+        return round22(existingPrice * (oldMeta.priceRatio / newMeta.priceRatio));
       }
       return void 0;
     };
@@ -83013,10 +83598,10 @@ var StockService = class {
           if (qty <= 0) {
             throw new AppError(400, "INVALID_QTY", `\u5546\u54C1\u300C${item.name}\u300D\u5165\u5E93\u6570\u91CF\u5FC5\u987B\u5927\u4E8E 0`);
           }
-          const defaultInPrice = round2(
+          const defaultInPrice = round22(
             item.cost_price * (costPricing.priceRatio / linePricing.priceRatio)
           );
-          const unitPrice = round2(Math.max(0, line.unit_price ?? defaultInPrice));
+          const unitPrice = round22(Math.max(0, line.unit_price ?? defaultInPrice));
           const oldQty = item.current_qty;
           const oldCost = item.cost_price;
           const newQty = round4(oldQty + qty);
@@ -83024,16 +83609,16 @@ var StockService = class {
           let newCost = oldCost;
           if (unitPrice > 0) {
             if (oldQty <= 0) {
-              newCost = round2(unitPriceInCostUnit);
+              newCost = round22(unitPriceInCostUnit);
             } else {
-              newCost = round2((oldQty * oldCost + qty * unitPriceInCostUnit) / (oldQty + qty));
+              newCost = round22((oldQty * oldCost + qty * unitPriceInCostUnit) / (oldQty + qty));
             }
           }
-          const lineAmount = round2(qty * linePricing.priceRatio * unitPrice);
+          const lineAmount = round22(qty * linePricing.priceRatio * unitPrice);
           const costSnapshotInLineUnit = round4(
             newCost * (costPricing.priceRatio / linePricing.priceRatio)
           );
-          computedTotal = round2(computedTotal + lineAmount);
+          computedTotal = round22(computedTotal + lineAmount);
           const movementLocationId = line.location_id !== void 0 ? line.location_id : item.location_id;
           this.repos.movements.create({
             order_id: order2.id,
@@ -83072,16 +83657,16 @@ var StockService = class {
             );
           }
           const salePricing = getItemUnitPricing(item, item.price_by_sub_unit);
-          const defaultOutPrice = round2(
+          const defaultOutPrice = round22(
             item.sale_price * (salePricing.priceRatio / linePricing.priceRatio)
           );
-          const unitPrice = round2(Math.max(0, line.unit_price ?? defaultOutPrice));
+          const unitPrice = round22(Math.max(0, line.unit_price ?? defaultOutPrice));
           const newQty = round4(Math.max(0, item.current_qty - qty));
           const costSnapshot = round4(
             item.cost_price * (costPricing.priceRatio / linePricing.priceRatio)
           );
-          const lineAmount = round2(qty * linePricing.priceRatio * unitPrice);
-          computedTotal = round2(computedTotal + lineAmount);
+          const lineAmount = round22(qty * linePricing.priceRatio * unitPrice);
+          computedTotal = round22(computedTotal + lineAmount);
           this.repos.movements.create({
             order_id: order2.id,
             item_id: item.id,
@@ -83121,12 +83706,12 @@ var StockService = class {
             );
           }
           const hasCostOverride = line.unit_price !== void 0;
-          const nextCostInItemUnit = hasCostOverride ? round2(
+          const nextCostInItemUnit = hasCostOverride ? round22(
             Math.max(0, line.unit_price) * (linePricing.priceRatio / costPricing.priceRatio)
           ) : item.cost_price;
-          const unitPrice = hasCostOverride ? round2(Math.max(0, line.unit_price)) : round4(item.cost_price * (costPricing.priceRatio / linePricing.priceRatio));
-          const lineAmount = round2(Math.abs(qtyChange) * linePricing.priceRatio * unitPrice);
-          computedTotal = round2(computedTotal + lineAmount);
+          const unitPrice = hasCostOverride ? round22(Math.max(0, line.unit_price)) : round4(item.cost_price * (costPricing.priceRatio / linePricing.priceRatio));
+          const lineAmount = round22(Math.abs(qtyChange) * linePricing.priceRatio * unitPrice);
+          computedTotal = round22(computedTotal + lineAmount);
           this.repos.movements.create({
             order_id: order2.id,
             item_id: item.id,
@@ -83179,7 +83764,7 @@ var StockService = class {
           this.repos.items.updateStockSnapshot(item.id, item.current_qty, void 0, targetLoc.id);
         }
       }
-      const finalTotal = input2.order_type === "IN" || input2.order_type === "OUT" ? input2.total_amount_override !== void 0 ? round2(Math.max(0, input2.total_amount_override)) : computedTotal : computedTotal;
+      const finalTotal = input2.order_type === "IN" || input2.order_type === "OUT" ? input2.total_amount_override !== void 0 ? round22(Math.max(0, input2.total_amount_override)) : computedTotal : computedTotal;
       let paidAmount = 0;
       let paymentStatus = "NONE";
       if (input2.order_type === "IN" || input2.order_type === "OUT") {
@@ -83188,7 +83773,7 @@ var StockService = class {
         } else if (input2.payment_mode === "UNPAID") {
           paidAmount = 0;
         } else if (input2.paid_amount !== void 0) {
-          paidAmount = round2(Math.max(0, input2.paid_amount));
+          paidAmount = round22(Math.max(0, input2.paid_amount));
         } else {
           paidAmount = finalTotal;
         }
@@ -83223,17 +83808,19 @@ var StockService = class {
     if (!order2) return null;
     const movements = this.repos.movements.findByOrderId(orderId);
     const payments = this.repos.payments.findByOrderId(orderId);
+    const returnedQtyByItem = order2.order_type === "OUT" || order2.order_type === "IN" ? this.repos.orders.getReturnedQtyByItem(orderId) : {};
     return {
       ...order2,
       movements,
-      payments
+      payments,
+      returned_qty_by_item: returnedQtyByItem
     };
   }
   /**
    * 往来收付款核销（支持分批回款/付款，UNPAID -> PARTIAL -> PAID）
    */
   recordPayment(orderId, amount, note = "") {
-    const cleanAmount = round2(amount);
+    const cleanAmount = round22(amount);
     if (cleanAmount <= 0) {
       throw new AppError(400, "INVALID_AMOUNT", "\u6838\u9500\u91D1\u989D\u5FC5\u987B\u5927\u4E8E 0");
     }
@@ -83242,13 +83829,16 @@ var StockService = class {
       if (!order2) {
         throw new AppError(404, "ORDER_NOT_FOUND", "\u5355\u636E\u4E0D\u5B58\u5728");
       }
+      if (order2.is_voided === 1) {
+        throw new AppError(400, "ORDER_VOIDED", "\u5DF2\u4F5C\u5E9F\u5355\u636E\u4E0D\u80FD\u8FDB\u884C\u6536\u4ED8\u6B3E\u6838\u9500");
+      }
       if (order2.order_type !== "IN" && order2.order_type !== "OUT") {
         throw new AppError(400, "NON_SETTLEABLE_ORDER", "\u76D8\u70B9\u4E0E\u79FB\u5E93\u5355\u65E0\u9700\u6536\u4ED8\u6B3E\u6838\u9500");
       }
       if (order2.payment_status === "PAID") {
         throw new AppError(400, "ALREADY_PAID", "\u8BE5\u5355\u636E\u5DF2\u5168\u989D\u7ED3\u6E05");
       }
-      const remaining = round2(order2.total_amount - order2.paid_amount);
+      const remaining = round22(order2.total_amount - order2.paid_amount);
       if (cleanAmount > remaining + 1e-3) {
         throw new AppError(
           400,
@@ -83256,7 +83846,7 @@ var StockService = class {
           `\u6838\u9500\u91D1\u989D \xA5${cleanAmount.toFixed(2)} \u8D85\u8FC7\u5269\u4F59\u672A\u7ED3\u4F59\u989D \xA5${remaining.toFixed(2)}`
         );
       }
-      const nextPaid = Math.min(order2.total_amount, round2(order2.paid_amount + cleanAmount));
+      const nextPaid = Math.min(order2.total_amount, round22(order2.paid_amount + cleanAmount));
       const nextStatus = nextPaid >= order2.total_amount ? "PAID" : "PARTIAL";
       this.repos.payments.create(
         orderId,
@@ -83265,6 +83855,303 @@ var StockService = class {
       );
       this.repos.orders.updatePayment(orderId, nextPaid, nextStatus);
       return this.getOrderDetail(orderId);
+    });
+  }
+  /**
+   * 单据作废 / 红冲（保留原单与红冲流水，严禁物理删单）
+   */
+  voidOrder(orderId, reason = "") {
+    return this.dbManager.runInTransaction(() => {
+      const order2 = this.repos.orders.findById(orderId);
+      if (!order2) {
+        throw new AppError(404, "ORDER_NOT_FOUND", "\u5355\u636E\u4E0D\u5B58\u5728");
+      }
+      if (order2.is_voided === 1) {
+        throw new AppError(400, "ALREADY_VOIDED", "\u8BE5\u5355\u636E\u5DF2\u4F5C\u5E9F\uFF0C\u8BF7\u52FF\u91CD\u590D\u64CD\u4F5C");
+      }
+      if (order2.order_type !== "IN" && order2.order_type !== "OUT") {
+        throw new AppError(400, "CANNOT_VOID_ORDER_TYPE", "\u4EC5\u9500\u552E\u51FA\u5E93\u5355\u4E0E\u91C7\u8D2D\u5165\u5E93\u5355\u652F\u6301\u4F5C\u5E9F\u7EA2\u51B2");
+      }
+      if (this.repos.orders.hasLinkedReturns(orderId)) {
+        throw new AppError(400, "HAS_LINKED_RETURNS", "\u8BE5\u5355\u636E\u5DF2\u5173\u8054\u9000\u8D27\u8BB0\u5F55\uFF0C\u4E0D\u652F\u6301\u6574\u5355\u4F5C\u5E9F");
+      }
+      const origMovements = this.repos.movements.findByOrderId(orderId);
+      if (origMovements.length === 0) {
+        throw new AppError(400, "EMPTY_ORDER", "\u539F\u5355\u636E\u65E0\u660E\u7EC6\u8BB0\u5F55\uFF0C\u65E0\u6CD5\u7EA2\u51B2");
+      }
+      if (order2.order_type === "IN") {
+        const deductByItem = /* @__PURE__ */ new Map();
+        for (const m of origMovements) {
+          const qty = round4(Math.abs(m.qty_change));
+          deductByItem.set(m.item_id, round4((deductByItem.get(m.item_id) || 0) + qty));
+        }
+        for (const [itemId, needQty] of deductByItem.entries()) {
+          const item = this.repos.items.findById(itemId);
+          if (!item) {
+            throw new AppError(404, "ITEM_NOT_FOUND", `\u5546\u54C1 ID ${itemId} \u4E0D\u5B58\u5728`);
+          }
+          if (needQty > item.current_qty + 1e-9) {
+            throw new AppError(
+              400,
+              "INSUFFICIENT_STOCK_FOR_VOID",
+              `\u5546\u54C1\u300C${item.name}\u300D\u5F53\u524D\u5E93\u5B58 ${item.current_qty} ${item.unit}\uFF0C\u4E0D\u8DB3\u4EE5\u51B2\u9500\u539F\u5165\u5E93\u6570\u91CF ${needQty} ${item.unit}`
+            );
+          }
+        }
+      }
+      const cleanReason = reason.trim();
+      const reversalNo = this.repos.orders.getNextOrderNo("ADJUST", void 0, "VOID");
+      const reversalNote = cleanReason ? `\u7EA2\u51B2\u4F5C\u5E9F\u539F\u5355 ${order2.order_no}\uFF1A${cleanReason}` : `\u7EA2\u51B2\u4F5C\u5E9F\u539F\u5355 ${order2.order_no}`;
+      const reversalOrder = this.repos.orders.create({
+        order_no: reversalNo,
+        order_type: "ADJUST",
+        order_tag: "VOID_REVERSAL",
+        ref_order_id: order2.id,
+        partner_id: order2.partner_id,
+        partner_name: order2.partner_name,
+        total_amount: order2.total_amount,
+        paid_amount: 0,
+        payment_status: "NONE",
+        note: reversalNote
+      });
+      for (const m of origMovements) {
+        const item = this.repos.items.findById(m.item_id);
+        if (!item) {
+          throw new AppError(404, "ITEM_NOT_FOUND", `\u5546\u54C1 ID ${m.item_id} \u4E0D\u5B58\u5728`);
+        }
+        const reverseDelta = round4(-m.qty_change);
+        const nextQty = round4(Math.max(0, item.current_qty + reverseDelta));
+        const priceRatio = m.price_ratio && m.price_ratio > 0 ? m.price_ratio : 1;
+        this.repos.movements.create({
+          order_id: reversalOrder.id,
+          item_id: item.id,
+          move_type: "ADJUST",
+          qty_change: reverseDelta,
+          balance_after: nextQty,
+          unit_price: m.unit_price,
+          price_unit: m.price_unit || item.unit,
+          price_ratio: priceRatio,
+          cost_snapshot: m.cost_snapshot,
+          line_amount: m.line_amount,
+          location_id: m.location_id ?? item.location_id,
+          batch_no: m.batch_no || "",
+          partner_name: order2.partner_name,
+          note: reversalNote
+        });
+        this.repos.items.updateStockSnapshot(item.id, nextQty);
+      }
+      this.repos.orders.markVoided(order2.id, cleanReason || "\u5355\u636E\u4F5C\u5E9F\u7EA2\u51B2");
+      return {
+        original: this.getOrderDetail(order2.id),
+        reversal: this.getOrderDetail(reversalOrder.id)
+      };
+    });
+  }
+  /**
+   * 关联原单办理部分或整单退货（销售退货 / 采购退货）
+   */
+  returnOrder(orderId, input2) {
+    if (!input2.lines || input2.lines.length === 0) {
+      throw new AppError(400, "EMPTY_RETURN_LINES", "\u8BF7\u81F3\u5C11\u9009\u62E9\u4E00\u884C\u9000\u8D27\u5546\u54C1");
+    }
+    return this.dbManager.runInTransaction(() => {
+      const origOrder = this.repos.orders.findById(orderId);
+      if (!origOrder) {
+        throw new AppError(404, "ORDER_NOT_FOUND", "\u539F\u5355\u636E\u4E0D\u5B58\u5728");
+      }
+      if (origOrder.is_voided === 1) {
+        throw new AppError(400, "ORDER_VOIDED", "\u5DF2\u4F5C\u5E9F\u5355\u636E\u4E0D\u80FD\u529E\u7406\u9000\u8D27");
+      }
+      if (origOrder.order_type !== "OUT" && origOrder.order_type !== "IN") {
+        throw new AppError(400, "NON_RETURNABLE_ORDER", "\u4EC5\u9500\u552E\u51FA\u5E93\u5355\u4E0E\u91C7\u8D2D\u5165\u5E93\u5355\u652F\u6301\u529E\u7406\u9000\u8D27");
+      }
+      const origMovements = this.repos.movements.findByOrderId(orderId);
+      const alreadyReturned = this.repos.orders.getReturnedQtyByItem(orderId);
+      const origByItem = /* @__PURE__ */ new Map();
+      for (const m of origMovements) {
+        const qty = round4(Math.abs(m.qty_change));
+        const existing = origByItem.get(m.item_id);
+        if (existing) {
+          existing.totalQty = round4(existing.totalQty + qty);
+        } else {
+          origByItem.set(m.item_id, {
+            totalQty: qty,
+            unitPrice: m.unit_price,
+            costSnapshot: m.cost_snapshot,
+            priceUnit: m.price_unit || m.unit || "",
+            priceRatio: m.price_ratio && m.price_ratio > 0 ? m.price_ratio : 1,
+            locationId: m.location_id
+          });
+        }
+      }
+      const mergedLines = /* @__PURE__ */ new Map();
+      for (const l of input2.lines) {
+        const q = round4(l.qty);
+        if (q <= 0) {
+          throw new AppError(400, "INVALID_RETURN_QTY", "\u9000\u8D27\u6570\u91CF\u5FC5\u987B\u5927\u4E8E 0");
+        }
+        const prev = mergedLines.get(l.item_id);
+        if (prev) {
+          prev.qty = round4(prev.qty + q);
+          if (l.unit_price !== void 0) prev.unit_price = l.unit_price;
+        } else {
+          mergedLines.set(l.item_id, { qty: q, unit_price: l.unit_price });
+        }
+      }
+      const isSalesReturn = origOrder.order_type === "OUT";
+      const orderTag = isSalesReturn ? "SALES_RETURN" : "PURCHASE_RETURN";
+      const returnNo = this.repos.orders.getNextOrderNo(
+        "ADJUST",
+        void 0,
+        isSalesReturn ? "RET-S" : "RET-P"
+      );
+      const cleanNote = (input2.note ?? "").trim();
+      const fullNote = cleanNote ? `${isSalesReturn ? "\u9500\u552E\u9000\u8D27" : "\u91C7\u8D2D\u9000\u8D27"}\uFF08\u539F\u5355 ${origOrder.order_no}\uFF09\uFF1A${cleanNote}` : `${isSalesReturn ? "\u9500\u552E\u9000\u8D27" : "\u91C7\u8D2D\u9000\u8D27"}\uFF08\u539F\u5355 ${origOrder.order_no}\uFF09`;
+      const retOrder = this.repos.orders.create({
+        order_no: returnNo,
+        order_type: "ADJUST",
+        order_tag: orderTag,
+        ref_order_id: origOrder.id,
+        partner_id: origOrder.partner_id,
+        partner_name: origOrder.partner_name,
+        total_amount: 0,
+        paid_amount: 0,
+        payment_status: "NONE",
+        note: fullNote
+      });
+      let returnTotal = 0;
+      for (const [itemId, reqLine] of mergedLines.entries()) {
+        const origMeta = origByItem.get(itemId);
+        if (!origMeta) {
+          throw new AppError(400, "ITEM_NOT_IN_ORDER", `\u5546\u54C1 ID ${itemId} \u4E0D\u5728\u539F\u5355\u660E\u7EC6\u4E2D`);
+        }
+        const item = this.repos.items.findById(itemId);
+        if (!item) {
+          throw new AppError(404, "ITEM_NOT_FOUND", `\u5546\u54C1 ID ${itemId} \u4E0D\u5B58\u5728`);
+        }
+        const returnedSoFar = round4(alreadyReturned[itemId] || 0);
+        const maxReturnable = round4(origMeta.totalQty - returnedSoFar);
+        if (reqLine.qty > maxReturnable + 1e-9) {
+          throw new AppError(
+            400,
+            "EXCEEDS_RETURNABLE_QTY",
+            `\u5546\u54C1\u300C${item.name}\u300D\u6700\u591A\u53EF\u9000 ${maxReturnable} ${item.unit}\uFF08\u539F\u5355 ${origMeta.totalQty}\uFF0C\u5DF2\u9000 ${returnedSoFar}\uFF09`
+          );
+        }
+        if (!isSalesReturn && reqLine.qty > item.current_qty + 1e-9) {
+          throw new AppError(
+            400,
+            "INSUFFICIENT_STOCK",
+            `\u5546\u54C1\u300C${item.name}\u300D\u5F53\u524D\u5E93\u5B58 ${item.current_qty} ${item.unit}\uFF0C\u4E0D\u8DB3\u4EE5\u9000\u56DE\u4F9B\u5E94\u5546 ${reqLine.qty} ${item.unit}`
+          );
+        }
+        const unitPrice = round22(Math.max(0, reqLine.unit_price ?? origMeta.unitPrice));
+        const lineAmount = round22(reqLine.qty * origMeta.priceRatio * unitPrice);
+        returnTotal = round22(returnTotal + lineAmount);
+        const qtyChange = isSalesReturn ? reqLine.qty : -reqLine.qty;
+        const nextQty = round4(Math.max(0, item.current_qty + qtyChange));
+        this.repos.movements.create({
+          order_id: retOrder.id,
+          item_id: item.id,
+          move_type: "ADJUST",
+          qty_change: qtyChange,
+          balance_after: nextQty,
+          unit_price: unitPrice,
+          price_unit: origMeta.priceUnit || item.unit,
+          price_ratio: origMeta.priceRatio,
+          cost_snapshot: origMeta.costSnapshot,
+          line_amount: lineAmount,
+          location_id: origMeta.locationId ?? item.location_id,
+          batch_no: "",
+          partner_name: origOrder.partner_name,
+          note: fullNote
+        });
+        this.repos.items.updateStockSnapshot(item.id, nextQty);
+      }
+      const db = this.dbManager.getConnection();
+      db.prepare("UPDATE stock_orders SET total_amount = ? WHERE id = ?").run(
+        returnTotal,
+        retOrder.id
+      );
+      const shouldOffset = input2.offset_unpaid !== false;
+      if (shouldOffset && returnTotal > 0) {
+        const remaining = round22(origOrder.total_amount - origOrder.paid_amount);
+        if (remaining > 0) {
+          const offsetAmount = round22(Math.min(returnTotal, remaining));
+          const nextPaid = Math.min(origOrder.total_amount, round22(origOrder.paid_amount + offsetAmount));
+          const nextStatus = nextPaid >= origOrder.total_amount ? "PAID" : "PARTIAL";
+          this.repos.payments.create(
+            origOrder.id,
+            offsetAmount,
+            `\u9000\u8D27\u51B2\u62B5\uFF08${returnNo}\uFF09`
+          );
+          this.repos.orders.updatePayment(origOrder.id, nextPaid, nextStatus);
+        }
+      }
+      return {
+        returnOrder: this.getOrderDetail(retOrder.id),
+        originalOrder: this.getOrderDetail(origOrder.id)
+      };
+    });
+  }
+  /**
+   * 按客户 / 供应商一键批量核销（FIFO 按最早未结单据依次冲抵）
+   */
+  batchSettlePartner(partnerId, direction, amount, note = "") {
+    const cleanAmount = round22(amount);
+    if (cleanAmount <= 0) {
+      throw new AppError(400, "INVALID_AMOUNT", "\u6279\u91CF\u6838\u9500\u91D1\u989D\u5FC5\u987B\u5927\u4E8E 0");
+    }
+    return this.dbManager.runInTransaction(() => {
+      const partner = this.repos.partners.findById(partnerId);
+      if (!partner) {
+        throw new AppError(404, "PARTNER_NOT_FOUND", "\u5F80\u6765\u5355\u4F4D\u4E0D\u5B58\u5728");
+      }
+      const orderType = direction === "RECEIVABLE" ? "OUT" : "IN";
+      const unpaidOrders = this.repos.orders.findUnpaidByPartner(partnerId, orderType);
+      if (unpaidOrders.length === 0) {
+        throw new AppError(
+          400,
+          "NO_UNPAID_ORDERS",
+          direction === "RECEIVABLE" ? "\u8BE5\u5BA2\u6237\u5F53\u524D\u6CA1\u6709\u5F85\u6536\u6B20\u6B3E\u5355\u636E" : "\u8BE5\u4F9B\u5E94\u5546\u5F53\u524D\u6CA1\u6709\u5F85\u4ED8\u6B20\u6B3E\u5355\u636E"
+        );
+      }
+      const totalUnpaid = round22(
+        unpaidOrders.reduce((sum, o) => sum + Math.max(0, o.total_amount - o.paid_amount), 0)
+      );
+      if (cleanAmount > totalUnpaid + 1e-3) {
+        throw new AppError(
+          400,
+          "EXCEEDS_TOTAL_UNPAID",
+          `\u6838\u9500\u91D1\u989D \xA5${cleanAmount.toFixed(2)} \u8D85\u8FC7\u5F53\u524D\u672A\u7ED3\u603B\u989D \xA5${totalUnpaid.toFixed(2)}`
+        );
+      }
+      let left = cleanAmount;
+      const settledOrders = [];
+      const payNote = note.trim() || (direction === "RECEIVABLE" ? "\u6279\u91CF\u56DE\u6B3E\u6838\u9500\uFF08\u6309\u65F6\u95F4\u5148\u540E\uFF09" : "\u6279\u91CF\u4ED8\u6B3E\u6838\u9500\uFF08\u6309\u65F6\u95F4\u5148\u540E\uFF09");
+      for (const order2 of unpaidOrders) {
+        if (left <= 1e-3) break;
+        const remaining = round22(order2.total_amount - order2.paid_amount);
+        if (remaining <= 0) continue;
+        const applied = round22(Math.min(left, remaining));
+        const nextPaid = Math.min(order2.total_amount, round22(order2.paid_amount + applied));
+        const nextStatus = nextPaid >= order2.total_amount ? "PAID" : "PARTIAL";
+        this.repos.payments.create(order2.id, applied, payNote);
+        this.repos.orders.updatePayment(order2.id, nextPaid, nextStatus);
+        settledOrders.push({
+          order_id: order2.id,
+          order_no: order2.order_no,
+          applied_amount: applied,
+          next_status: nextStatus
+        });
+        left = round22(left - applied);
+      }
+      return {
+        partner_id: partnerId,
+        direction,
+        settled_amount: round22(cleanAmount - Math.max(0, left)),
+        settled_orders: settledOrders
+      };
     });
   }
 };
@@ -83597,6 +84484,56 @@ var ExcelService = class {
     XLSX.utils.book_append_sheet(wb, ws, "\u5E93\u5B58\u6D41\u6C34\u8BB0\u5F55");
     return Buffer.from(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }));
   }
+  buildOrdersExportBuffer(orders, hideCost = false) {
+    const paymentLabels = {
+      PAID: "\u5DF2\u7ED3\u6E05",
+      PARTIAL: "\u90E8\u5206\u7ED3",
+      UNPAID: "\u672A\u7ED3\u6E05",
+      NONE: "\u65E0\u9700\u7ED3\u7B97"
+    };
+    const getOrderTypeLabel = (o) => {
+      if (o.order_tag === "SALES_RETURN") return "\u9500\u552E\u9000\u8D27";
+      if (o.order_tag === "PURCHASE_RETURN") return "\u91C7\u8D2D\u9000\u8D27";
+      if (o.order_tag === "VOID_REVERSAL") return "\u7EA2\u51B2\u51B2\u9500";
+      return MOVE_TYPE_LABELS[o.order_type] || o.order_type;
+    };
+    const rows = orders.map((o) => {
+      const maskPurchase = hideCost && (o.order_type === "IN" || o.order_tag === "PURCHASE_RETURN");
+      const unpaid = Math.max(0, Number((o.total_amount - o.paid_amount).toFixed(2)));
+      return {
+        \u5F00\u5355\u65F6\u95F4: o.created_at,
+        \u5355\u53F7: o.order_no,
+        \u5355\u636E\u7C7B\u578B: getOrderTypeLabel(o),
+        \u5355\u636E\u72B6\u6001: o.is_voided === 1 ? "\u5DF2\u4F5C\u5E9F" : "\u6B63\u5E38",
+        \u5F80\u6765\u5355\u4F4D: o.partner_name || "\u6563\u5BA2/\u5185\u90E8",
+        \u5546\u54C1\u884C\u6570: o.item_count ?? 0,
+        \u603B\u6570\u91CF: o.total_qty ?? 0,
+        \u5355\u636E\u91D1\u989D: maskPurchase ? "\u2022\u2022\u2022\u2022" : o.total_amount,
+        \u5DF2\u7ED3\u91D1\u989D: maskPurchase ? "\u2022\u2022\u2022\u2022" : o.paid_amount,
+        \u672A\u7ED3\u4F59\u989D: maskPurchase ? "\u2022\u2022\u2022\u2022" : o.is_voided === 1 ? 0 : unpaid,
+        \u7ED3\u7B97\u72B6\u6001: o.is_voided === 1 ? "\u5DF2\u4F5C\u5E9F" : paymentLabels[o.payment_status] || o.payment_status,
+        \u5907\u6CE8: o.is_voided === 1 && o.void_reason ? `${o.note ? `${o.note} / ` : ""}\u4F5C\u5E9F\u539F\u56E0\uFF1A${o.void_reason}` : o.note || ""
+      };
+    });
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws["!cols"] = [
+      { wch: 20 },
+      { wch: 20 },
+      { wch: 10 },
+      { wch: 8 },
+      { wch: 18 },
+      { wch: 8 },
+      { wch: 10 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 28 }
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "\u5355\u636E\u53F0\u8D26");
+    return Buffer.from(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }));
+  }
   importItemsBatch(rows) {
     const result = {
       total: rows.length,
@@ -83742,6 +84679,25 @@ var orderCreateSchema = external_exports.object({
   lines: external_exports.array(orderLineSchema).min(1, "\u8BF7\u81F3\u5C11\u6DFB\u52A0\u4E00\u884C\u5546\u54C1\u660E\u7EC6")
 });
 var paymentCreateSchema = external_exports.object({
+  amount: external_exports.number().positive("\u6838\u9500\u91D1\u989D\u5FC5\u987B\u5927\u4E8E 0"),
+  note: external_exports.string().max(200).optional()
+});
+var voidOrderSchema = external_exports.object({
+  reason: external_exports.string().max(200).optional()
+});
+var returnOrderSchema = external_exports.object({
+  lines: external_exports.array(
+    external_exports.object({
+      item_id: external_exports.number().int().positive(),
+      qty: external_exports.number().positive("\u9000\u8D27\u6570\u91CF\u5FC5\u987B\u5927\u4E8E 0"),
+      unit_price: external_exports.number().min(0).optional()
+    })
+  ).min(1, "\u8BF7\u81F3\u5C11\u9009\u62E9\u4E00\u884C\u9000\u8D27\u5546\u54C1"),
+  offset_unpaid: external_exports.boolean().optional(),
+  note: external_exports.string().max(300).optional()
+});
+var batchSettleSchema = external_exports.object({
+  direction: external_exports.enum(["RECEIVABLE", "PAYABLE"]),
   amount: external_exports.number().positive("\u6838\u9500\u91D1\u989D\u5FC5\u987B\u5927\u4E8E 0"),
   note: external_exports.string().max(200).optional()
 });
@@ -84029,22 +84985,60 @@ function createApiApp(dbManager) {
     );
     return c.json({ ok: true, token: result.token, mode: result.mode });
   });
+  const computeBackupMeta = () => {
+    const lastBackupAt = repos.settings.getLastBackupAt();
+    const snapshots = dbManager.listBackups();
+    let daysSinceBackup = null;
+    if (lastBackupAt) {
+      const ms = Date.parse(lastBackupAt);
+      if (!Number.isNaN(ms)) {
+        daysSinceBackup = Math.max(0, Math.floor((Date.now() - ms) / (24 * 3600 * 1e3)));
+      }
+    }
+    return {
+      last_backup_at: lastBackupAt,
+      days_since_backup: daysSinceBackup,
+      snapshot_count: snapshots.length,
+      snapshots
+    };
+  };
   api.get("/dashboard", (c) => {
     const stats = repos.orders.getDashboardStats();
     const todayOutOrders = repos.orders.findAll({
       orderType: "OUT",
       startDate: stats.today_date,
       endDate: stats.today_date,
+      includeVoided: false,
       limit: 50
     });
     const lowStockItems = repos.items.findLowStockAlerts(15);
     const recentOrders = repos.orders.findAll({ limit: 10 });
+    const backupMeta = computeBackupMeta();
     return c.json({
       stats,
       todayOutOrders,
       lowStockItems,
-      recentOrders
+      recentOrders,
+      backup: {
+        last_backup_at: backupMeta.last_backup_at,
+        days_since_backup: backupMeta.days_since_backup,
+        snapshot_count: backupMeta.snapshot_count
+      }
     });
+  });
+  api.get("/reports/summary", (c) => {
+    const now = /* @__PURE__ */ new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+      now.getDate()
+    ).padStart(2, "0")}`;
+    const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+    const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+    const rawStart = (c.req.query("startDate") || "").trim();
+    const rawEnd = (c.req.query("endDate") || "").trim();
+    const startDate = dateRe.test(rawStart) ? rawStart : monthStart;
+    const endDate = dateRe.test(rawEnd) ? rawEnd : today;
+    const summary = repos.orders.getReportSummary(startDate, endDate);
+    return c.json({ data: summary });
   });
   api.get("/locations", (c) => {
     return c.json({ data: repos.locations.findAll() });
@@ -84111,6 +85105,30 @@ function createApiApp(dbManager) {
     if (!ok) throw new AppError(404, "PARTNER_NOT_FOUND", "\u5F80\u6765\u5355\u4F4D\u4E0D\u5B58\u5728");
     return c.json({ ok: true });
   });
+  api.get("/partners/:id/last-prices", (c) => {
+    const id = parsePositiveInt(c.req.param("id"));
+    if (!id) throw new AppError(400, "INVALID_ID", "\u65E0\u6548\u7684\u5F80\u6765\u5355\u4F4D ID");
+    const rawType = c.req.query("orderType");
+    const orderType = rawType === "IN" ? "IN" : "OUT";
+    return c.json({ data: repos.orders.getPartnerLastPrices(id, orderType) });
+  });
+  api.get("/partners/:id/statement", (c) => {
+    const id = parsePositiveInt(c.req.param("id"));
+    if (!id) throw new AppError(400, "INVALID_ID", "\u65E0\u6548\u7684\u5F80\u6765\u5355\u4F4D ID");
+    const startDate = c.req.query("startDate") || void 0;
+    const endDate = c.req.query("endDate") || void 0;
+    const onlyUnpaid = c.req.query("onlyUnpaid") === "1";
+    const statement = repos.orders.getPartnerStatement(id, startDate, endDate, onlyUnpaid);
+    if (!statement) throw new AppError(404, "PARTNER_NOT_FOUND", "\u5F80\u6765\u5355\u4F4D\u4E0D\u5B58\u5728");
+    return c.json({ data: statement });
+  });
+  api.post("/partners/:id/settle", async (c) => {
+    const id = parsePositiveInt(c.req.param("id"));
+    if (!id) throw new AppError(400, "INVALID_ID", "\u65E0\u6548\u7684\u5F80\u6765\u5355\u4F4D ID");
+    const body = batchSettleSchema.parse(await c.req.json());
+    const result = stockService.batchSettlePartner(id, body.direction, body.amount, body.note);
+    return c.json({ data: result });
+  });
   api.get("/items/categories", (c) => {
     return c.json({ data: repos.items.getCategories() });
   });
@@ -84162,7 +85180,8 @@ function createApiApp(dbManager) {
       status,
       includeArchived
     });
-    return c.json({ data: items });
+    const archivedCount = repos.items.countArchived();
+    return c.json({ data: items, archivedCount });
   });
   api.get("/items/:id", (c) => {
     const id = parsePositiveInt(c.req.param("id"));
@@ -84184,6 +85203,13 @@ function createApiApp(dbManager) {
     const updated = stockService.updateItem(id, body);
     return c.json({ data: updated });
   });
+  api.put("/items/:id/restore", (c) => {
+    const id = parsePositiveInt(c.req.param("id"));
+    if (!id) throw new AppError(400, "INVALID_ID", "\u65E0\u6548\u7684\u5546\u54C1 ID");
+    const restored = repos.items.restore(id);
+    if (!restored) throw new AppError(404, "ITEM_NOT_FOUND", "\u5546\u54C1\u4E0D\u5B58\u5728");
+    return c.json({ data: restored });
+  });
   api.delete("/items/:id", (c) => {
     const id = parsePositiveInt(c.req.param("id"));
     if (!id) throw new AppError(400, "INVALID_ID", "\u65E0\u6548\u7684\u5546\u54C1 ID");
@@ -84191,9 +85217,9 @@ function createApiApp(dbManager) {
     if (!ok) throw new AppError(404, "ITEM_NOT_FOUND", "\u5546\u54C1\u4E0D\u5B58\u5728");
     return c.json({ ok: true });
   });
-  api.get("/orders", (c) => {
+  api.get("/orders/export.xlsx", (c) => {
+    const hideCost = c.req.query("hideCost") === "1";
     const partnerIdRaw = c.req.query("partnerId");
-    const limitRaw = c.req.query("limit");
     const orders = repos.orders.findAll({
       orderType: c.req.query("orderType") || "ALL",
       paymentStatus: c.req.query("paymentStatus") || "ALL",
@@ -84201,9 +85227,34 @@ function createApiApp(dbManager) {
       startDate: c.req.query("startDate"),
       endDate: c.req.query("endDate"),
       q: c.req.query("q"),
-      limit: limitRaw ? Number.parseInt(limitRaw, 10) : void 0
+      limit: 1e3
     });
-    return c.json({ data: orders });
+    const buf = excelService.buildOrdersExportBuffer(orders, hideCost);
+    const ymd = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    return new Response(new Uint8Array(buf), {
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": `attachment; filename="orders-${ymd}.xlsx"`
+      }
+    });
+  });
+  api.get("/orders", (c) => {
+    const partnerIdRaw = c.req.query("partnerId");
+    const limitRaw = c.req.query("limit");
+    const offsetRaw = c.req.query("offset");
+    const includeVoidedRaw = c.req.query("includeVoided");
+    const result = repos.orders.findAllWithTotal({
+      orderType: c.req.query("orderType") || "ALL",
+      paymentStatus: c.req.query("paymentStatus") || "ALL",
+      partnerId: partnerIdRaw ? Number.parseInt(partnerIdRaw, 10) : void 0,
+      startDate: c.req.query("startDate"),
+      endDate: c.req.query("endDate"),
+      q: c.req.query("q"),
+      includeVoided: includeVoidedRaw === "0" ? false : true,
+      limit: limitRaw ? Number.parseInt(limitRaw, 10) : 50,
+      offset: offsetRaw ? Number.parseInt(offsetRaw, 10) : 0
+    });
+    return c.json({ data: result.rows, total: result.total, hasMore: result.hasMore });
   });
   api.get("/orders/:id", (c) => {
     const id = parsePositiveInt(c.req.param("id"));
@@ -84223,6 +85274,26 @@ function createApiApp(dbManager) {
     const body = paymentCreateSchema.parse(await c.req.json());
     const updated = stockService.recordPayment(id, body.amount, body.note);
     return c.json({ data: updated });
+  });
+  api.post("/orders/:id/void", async (c) => {
+    const id = parsePositiveInt(c.req.param("id"));
+    if (!id) throw new AppError(400, "INVALID_ID", "\u65E0\u6548\u7684\u5355\u636E ID");
+    let rawBody = {};
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      rawBody = {};
+    }
+    const body = voidOrderSchema.parse(rawBody);
+    const result = stockService.voidOrder(id, body.reason || "");
+    return c.json({ data: result });
+  });
+  api.post("/orders/:id/return", async (c) => {
+    const id = parsePositiveInt(c.req.param("id"));
+    if (!id) throw new AppError(400, "INVALID_ID", "\u65E0\u6548\u7684\u5355\u636E ID");
+    const body = returnOrderSchema.parse(await c.req.json());
+    const result = stockService.returnOrder(id, body);
+    return c.json({ data: result }, 201);
   });
   api.get("/movements/export.xlsx", (c) => {
     const hideCost = c.req.query("hideCost") === "1";
@@ -84248,16 +85319,18 @@ function createApiApp(dbManager) {
     const itemIdRaw = c.req.query("itemId");
     const locationIdRaw = c.req.query("locationId");
     const limitRaw = c.req.query("limit");
-    const movements = repos.movements.findAll({
+    const offsetRaw = c.req.query("offset");
+    const result = repos.movements.findAllWithTotal({
       itemId: itemIdRaw ? Number.parseInt(itemIdRaw, 10) : void 0,
       moveType: c.req.query("moveType") || "ALL",
       locationId: locationIdRaw ? Number.parseInt(locationIdRaw, 10) : void 0,
       startDate: c.req.query("startDate"),
       endDate: c.req.query("endDate"),
       q: c.req.query("q"),
-      limit: limitRaw ? Number.parseInt(limitRaw, 10) : 300
+      limit: limitRaw ? Number.parseInt(limitRaw, 10) : 100,
+      offset: offsetRaw ? Number.parseInt(offsetRaw, 10) : 0
     });
-    return c.json({ data: movements });
+    return c.json({ data: result.rows, total: result.total, hasMore: result.hasMore });
   });
   api.get("/settings", (c) => {
     return c.json({ data: repos.settings.getAll() });
@@ -84267,10 +85340,34 @@ function createApiApp(dbManager) {
     const updated = repos.settings.update(body);
     return c.json({ data: updated });
   });
+  api.get("/backup/status", (c) => {
+    return c.json({ data: computeBackupMeta() });
+  });
+  api.post("/backup/snapshot", (c) => {
+    const snapshot = dbManager.createNamedBackup("manual");
+    repos.settings.setLastBackupAt(snapshot.created_at);
+    return c.json({ data: snapshot }, 201);
+  });
+  api.get("/backup/snapshots/:filename", (c) => {
+    const filename = c.req.param("filename");
+    const fullPath = dbManager.resolveBackupFilePath(filename);
+    if (!fullPath) {
+      throw new AppError(404, "SNAPSHOT_NOT_FOUND", "\u5907\u4EFD\u5FEB\u7167\u6587\u4EF6\u4E0D\u5B58\u5728");
+    }
+    const fileBuffer = fs2.readFileSync(fullPath);
+    return new Response(new Uint8Array(fileBuffer), {
+      headers: {
+        "Content-Type": "application/x-sqlite3",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Cache-Control": "no-store"
+      }
+    });
+  });
   api.get("/backup/export", () => {
     const snapshotPath = dbManager.createBackupSnapshot();
     try {
       const fileBuffer = fs2.readFileSync(snapshotPath);
+      repos.settings.setLastBackupAt();
       const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:T]/g, "-").slice(0, 19);
       return new Response(new Uint8Array(fileBuffer), {
         headers: {
@@ -84366,6 +85463,13 @@ async function startServer(options = {}) {
   const port = Number(options.port || process.env.PORT || 3e3);
   const host = options.host || process.env.HOST || "0.0.0.0";
   const dbManager = options.dataDir ? new DatabaseManager({ dataDir: options.dataDir }) : getDatabaseManager();
+  dbManager.createAutoBackupIfDue(24, 7);
+  const backupTimer = setInterval(() => {
+    dbManager.createAutoBackupIfDue(24, 7);
+  }, 6 * 3600 * 1e3);
+  if (typeof backupTimer.unref === "function") {
+    backupTimer.unref();
+  }
   const clientDistDir = path2.resolve(
     options.clientDistDir || path2.resolve(process.cwd(), "client", "dist")
   );
