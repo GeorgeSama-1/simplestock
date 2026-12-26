@@ -12,11 +12,13 @@ import {
   ArrowUpRight,
   LayoutGrid,
   Plus,
+  RotateCcw,
   Search,
   Table2,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
+import { appToast } from '../components/AppToast';
 import { CreateItemModal } from '../components/CreateItemModal';
 import { ItemDrawer } from '../components/ItemDrawer';
 import { StockStatusBadge } from '../components/StatusBadge';
@@ -55,7 +57,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
   const [query, setQuery] = useState('');
   const [locationFilter, setLocationFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'low' | 'out'>(initialStatusFilter);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'low' | 'out' | 'archived'>(
+    initialStatusFilter
+  );
+  const [archivedCount, setArchivedCount] = useState(0);
+  const [restoringId, setRestoringId] = useState<number | null>(null);
   const [viewMode, setViewMode] = useState<'table' | 'zones'>('table');
   const [showCostCol, setShowCostCol] = useState(false);
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -86,13 +92,14 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
   const loadItems = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await api.getItems({
+      const res = await api.getItemsWithMeta({
         q: query,
         locationId: locationFilter || undefined,
         category: categoryFilter || undefined,
         status: statusFilter,
       });
-      setItems(data);
+      setItems(res.data);
+      setArchivedCount(res.archivedCount ?? 0);
     } finally {
       setLoading(false);
     }
@@ -113,6 +120,22 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
     void loadItems();
     void loadMeta();
   }, [loadItems, loadMeta]);
+
+  const handleRestoreItem = useCallback(
+    async (item: Item) => {
+      setRestoringId(item.id);
+      try {
+        await api.restoreItem(item.id);
+        appToast.success(`已恢复启用「${item.name}」`);
+        handleRefreshAll();
+      } catch (err) {
+        appToast.error(err instanceof Error ? err.message : '恢复失败');
+      } finally {
+        setRestoringId(null);
+      }
+    },
+    [handleRefreshAll]
+  );
 
   const columns = useMemo(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -214,20 +237,47 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
       columnHelper.display({
         id: 'status',
         header: () => <div className="text-center">状态</div>,
-        cell: (info) => (
-          <div className="text-center">
-            <StockStatusBadge
-              currentQty={info.row.original.current_qty}
-              minStock={info.row.original.min_stock}
-            />
-          </div>
-        ),
+        cell: (info) => {
+          const it = info.row.original;
+          if (it.is_archived === 1) {
+            return (
+              <div className="text-center">
+                <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500 ring-1 ring-inset ring-slate-400/20 whitespace-nowrap">
+                  已停用
+                </span>
+              </div>
+            );
+          }
+          return (
+            <div className="text-center">
+              <StockStatusBadge currentQty={it.current_qty} minStock={it.min_stock} />
+            </div>
+          );
+        },
       }),
       columnHelper.display({
         id: 'actions',
         header: () => <div className="text-right">快捷操作</div>,
         cell: (info) => {
           const it = info.row.original;
+          if (it.is_archived === 1) {
+            return (
+              <div
+                className="flex items-center justify-end gap-1.5 whitespace-nowrap"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  disabled={restoringId === it.id}
+                  onClick={() => void handleRestoreItem(it)}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium text-emerald-700 cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {restoringId === it.id ? '恢复中...' : '恢复启用'}
+                </button>
+              </div>
+            );
+          }
           return (
             <div
               className="flex items-center justify-end gap-1.5 whitespace-nowrap"
@@ -256,7 +306,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
     );
 
     return cols;
-  }, [effectiveShowCost, onQuickOrderWithItem]);
+  }, [effectiveShowCost, onQuickOrderWithItem, handleRestoreItem, restoringId]);
 
   const table = useLegacyTable({
     data: items,
@@ -391,6 +441,9 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                 { key: 'all', label: '全部' },
                 { key: 'low', label: '低库存' },
                 { key: 'out', label: '零库存' },
+                ...(archivedCount > 0 || statusFilter === 'archived'
+                  ? [{ key: 'archived' as const, label: `已停用${archivedCount > 0 ? ` (${archivedCount})` : ''}` }]
+                  : []),
               ] as const
             ).map((opt) => (
               <button
@@ -563,20 +616,34 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                         className="flex items-center gap-1.5"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <button
-                          type="button"
-                          onClick={() => onQuickOrderWithItem('IN', it)}
-                          className="btn-secondary rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap"
-                        >
-                          入库
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onQuickOrderWithItem('OUT', it)}
-                          className="btn-primary rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap"
-                        >
-                          出库
-                        </button>
+                        {it.is_archived === 1 ? (
+                          <button
+                            type="button"
+                            disabled={restoringId === it.id}
+                            onClick={() => void handleRestoreItem(it)}
+                            className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 whitespace-nowrap"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            恢复
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onQuickOrderWithItem('IN', it)}
+                              className="btn-secondary rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap"
+                            >
+                              入库
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onQuickOrderWithItem('OUT', it)}
+                              className="btn-primary rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap"
+                            >
+                              出库
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>

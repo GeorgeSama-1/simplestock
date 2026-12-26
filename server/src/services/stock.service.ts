@@ -693,10 +693,15 @@ export class StockService {
     if (!order) return null;
     const movements = this.repos.movements.findByOrderId(orderId);
     const payments = this.repos.payments.findByOrderId(orderId);
+    const returnedQtyByItem =
+      order.order_type === 'OUT' || order.order_type === 'IN'
+        ? this.repos.orders.getReturnedQtyByItem(orderId)
+        : {};
     return {
       ...order,
       movements,
       payments,
+      returned_qty_by_item: returnedQtyByItem,
     };
   }
 
@@ -713,6 +718,9 @@ export class StockService {
       const order = this.repos.orders.findById(orderId);
       if (!order) {
         throw new AppError(404, 'ORDER_NOT_FOUND', '单据不存在');
+      }
+      if (order.is_voided === 1) {
+        throw new AppError(400, 'ORDER_VOIDED', '已作废单据不能进行收付款核销');
       }
       if (order.order_type !== 'IN' && order.order_type !== 'OUT') {
         throw new AppError(400, 'NON_SETTLEABLE_ORDER', '盘点与移库单无需收付款核销');
@@ -741,6 +749,396 @@ export class StockService {
       this.repos.orders.updatePayment(orderId, nextPaid, nextStatus);
 
       return this.getOrderDetail(orderId)!;
+    });
+  }
+
+  /**
+   * 单据作废 / 红冲（保留原单与红冲流水，严禁物理删单）
+   */
+  voidOrder(
+    orderId: number,
+    reason = ''
+  ): { original: StockOrderDetail; reversal: StockOrderDetail } {
+    return this.dbManager.runInTransaction(() => {
+      const order = this.repos.orders.findById(orderId);
+      if (!order) {
+        throw new AppError(404, 'ORDER_NOT_FOUND', '单据不存在');
+      }
+      if (order.is_voided === 1) {
+        throw new AppError(400, 'ALREADY_VOIDED', '该单据已作废，请勿重复操作');
+      }
+      if (order.order_type !== 'IN' && order.order_type !== 'OUT') {
+        throw new AppError(400, 'CANNOT_VOID_ORDER_TYPE', '仅销售出库单与采购入库单支持作废红冲');
+      }
+      if (this.repos.orders.hasLinkedReturns(orderId)) {
+        throw new AppError(400, 'HAS_LINKED_RETURNS', '该单据已关联退货记录，不支持整单作废');
+      }
+
+      const origMovements = this.repos.movements.findByOrderId(orderId);
+      if (origMovements.length === 0) {
+        throw new AppError(400, 'EMPTY_ORDER', '原单据无明细记录，无法红冲');
+      }
+
+      // 若是采购入库单作废，先按商品汇总校验当前库存是否足够扣减
+      if (order.order_type === 'IN') {
+        const deductByItem = new Map<number, number>();
+        for (const m of origMovements) {
+          const qty = round4(Math.abs(m.qty_change));
+          deductByItem.set(m.item_id, round4((deductByItem.get(m.item_id) || 0) + qty));
+        }
+        for (const [itemId, needQty] of deductByItem.entries()) {
+          const item = this.repos.items.findById(itemId);
+          if (!item) {
+            throw new AppError(404, 'ITEM_NOT_FOUND', `商品 ID ${itemId} 不存在`);
+          }
+          if (needQty > item.current_qty + 1e-9) {
+            throw new AppError(
+              400,
+              'INSUFFICIENT_STOCK_FOR_VOID',
+              `商品「${item.name}」当前库存 ${item.current_qty} ${item.unit}，不足以冲销原入库数量 ${needQty} ${item.unit}`
+            );
+          }
+        }
+      }
+
+      const cleanReason = reason.trim();
+      const reversalNo = this.repos.orders.getNextOrderNo('ADJUST', undefined, 'VOID');
+      const reversalNote = cleanReason
+        ? `红冲作废原单 ${order.order_no}：${cleanReason}`
+        : `红冲作废原单 ${order.order_no}`;
+
+      const reversalOrder = this.repos.orders.create({
+        order_no: reversalNo,
+        order_type: 'ADJUST',
+        order_tag: 'VOID_REVERSAL',
+        ref_order_id: order.id,
+        partner_id: order.partner_id,
+        partner_name: order.partner_name,
+        total_amount: order.total_amount,
+        paid_amount: 0,
+        payment_status: 'NONE',
+        note: reversalNote,
+      });
+
+      for (const m of origMovements) {
+        const item = this.repos.items.findById(m.item_id);
+        if (!item) {
+          throw new AppError(404, 'ITEM_NOT_FOUND', `商品 ID ${m.item_id} 不存在`);
+        }
+        const reverseDelta = round4(-m.qty_change);
+        const nextQty = round4(Math.max(0, item.current_qty + reverseDelta));
+        const priceRatio = m.price_ratio && m.price_ratio > 0 ? m.price_ratio : 1;
+
+        this.repos.movements.create({
+          order_id: reversalOrder.id,
+          item_id: item.id,
+          move_type: 'ADJUST',
+          qty_change: reverseDelta,
+          balance_after: nextQty,
+          unit_price: m.unit_price,
+          price_unit: m.price_unit || item.unit,
+          price_ratio: priceRatio,
+          cost_snapshot: m.cost_snapshot,
+          line_amount: m.line_amount,
+          location_id: m.location_id ?? item.location_id,
+          batch_no: m.batch_no || '',
+          partner_name: order.partner_name,
+          note: reversalNote,
+        });
+
+        this.repos.items.updateStockSnapshot(item.id, nextQty);
+      }
+
+      this.repos.orders.markVoided(order.id, cleanReason || '单据作废红冲');
+
+      return {
+        original: this.getOrderDetail(order.id)!,
+        reversal: this.getOrderDetail(reversalOrder.id)!,
+      };
+    });
+  }
+
+  /**
+   * 关联原单办理部分或整单退货（销售退货 / 采购退货）
+   */
+  returnOrder(
+    orderId: number,
+    input: {
+      lines: Array<{
+        item_id: number;
+        qty: number;
+        unit_price?: number;
+      }>;
+      offset_unpaid?: boolean;
+      note?: string;
+    }
+  ): { returnOrder: StockOrderDetail; originalOrder: StockOrderDetail } {
+    if (!input.lines || input.lines.length === 0) {
+      throw new AppError(400, 'EMPTY_RETURN_LINES', '请至少选择一行退货商品');
+    }
+
+    return this.dbManager.runInTransaction(() => {
+      const origOrder = this.repos.orders.findById(orderId);
+      if (!origOrder) {
+        throw new AppError(404, 'ORDER_NOT_FOUND', '原单据不存在');
+      }
+      if (origOrder.is_voided === 1) {
+        throw new AppError(400, 'ORDER_VOIDED', '已作废单据不能办理退货');
+      }
+      if (origOrder.order_type !== 'OUT' && origOrder.order_type !== 'IN') {
+        throw new AppError(400, 'NON_RETURNABLE_ORDER', '仅销售出库单与采购入库单支持办理退货');
+      }
+
+      const origMovements = this.repos.movements.findByOrderId(orderId);
+      const alreadyReturned = this.repos.orders.getReturnedQtyByItem(orderId);
+
+      // 按商品聚合原单可退数量及参考单价/成本快照
+      const origByItem = new Map<
+        number,
+        {
+          totalQty: number;
+          unitPrice: number;
+          costSnapshot: number;
+          priceUnit: string;
+          priceRatio: number;
+          locationId: number | null;
+        }
+      >();
+      for (const m of origMovements) {
+        const qty = round4(Math.abs(m.qty_change));
+        const existing = origByItem.get(m.item_id);
+        if (existing) {
+          existing.totalQty = round4(existing.totalQty + qty);
+        } else {
+          origByItem.set(m.item_id, {
+            totalQty: qty,
+            unitPrice: m.unit_price,
+            costSnapshot: m.cost_snapshot,
+            priceUnit: m.price_unit || m.unit || '',
+            priceRatio: m.price_ratio && m.price_ratio > 0 ? m.price_ratio : 1,
+            locationId: m.location_id,
+          });
+        }
+      }
+
+      // 合并本次请求中重复的 item_id
+      const mergedLines = new Map<number, { qty: number; unit_price?: number }>();
+      for (const l of input.lines) {
+        const q = round4(l.qty);
+        if (q <= 0) {
+          throw new AppError(400, 'INVALID_RETURN_QTY', '退货数量必须大于 0');
+        }
+        const prev = mergedLines.get(l.item_id);
+        if (prev) {
+          prev.qty = round4(prev.qty + q);
+          if (l.unit_price !== undefined) prev.unit_price = l.unit_price;
+        } else {
+          mergedLines.set(l.item_id, { qty: q, unit_price: l.unit_price });
+        }
+      }
+
+      const isSalesReturn = origOrder.order_type === 'OUT';
+      const orderTag = isSalesReturn ? 'SALES_RETURN' : 'PURCHASE_RETURN';
+      const returnNo = this.repos.orders.getNextOrderNo(
+        'ADJUST',
+        undefined,
+        isSalesReturn ? 'RET-S' : 'RET-P'
+      );
+      const cleanNote = (input.note ?? '').trim();
+      const fullNote = cleanNote
+        ? `${isSalesReturn ? '销售退货' : '采购退货'}（原单 ${origOrder.order_no}）：${cleanNote}`
+        : `${isSalesReturn ? '销售退货' : '采购退货'}（原单 ${origOrder.order_no}）`;
+
+      const retOrder = this.repos.orders.create({
+        order_no: returnNo,
+        order_type: 'ADJUST',
+        order_tag: orderTag,
+        ref_order_id: origOrder.id,
+        partner_id: origOrder.partner_id,
+        partner_name: origOrder.partner_name,
+        total_amount: 0,
+        paid_amount: 0,
+        payment_status: 'NONE',
+        note: fullNote,
+      });
+
+      let returnTotal = 0;
+
+      for (const [itemId, reqLine] of mergedLines.entries()) {
+        const origMeta = origByItem.get(itemId);
+        if (!origMeta) {
+          throw new AppError(400, 'ITEM_NOT_IN_ORDER', `商品 ID ${itemId} 不在原单明细中`);
+        }
+        const item = this.repos.items.findById(itemId);
+        if (!item) {
+          throw new AppError(404, 'ITEM_NOT_FOUND', `商品 ID ${itemId} 不存在`);
+        }
+
+        const returnedSoFar = round4(alreadyReturned[itemId] || 0);
+        const maxReturnable = round4(origMeta.totalQty - returnedSoFar);
+        if (reqLine.qty > maxReturnable + 1e-9) {
+          throw new AppError(
+            400,
+            'EXCEEDS_RETURNABLE_QTY',
+            `商品「${item.name}」最多可退 ${maxReturnable} ${item.unit}（原单 ${origMeta.totalQty}，已退 ${returnedSoFar}）`
+          );
+        }
+
+        if (!isSalesReturn && reqLine.qty > item.current_qty + 1e-9) {
+          throw new AppError(
+            400,
+            'INSUFFICIENT_STOCK',
+            `商品「${item.name}」当前库存 ${item.current_qty} ${item.unit}，不足以退回供应商 ${reqLine.qty} ${item.unit}`
+          );
+        }
+
+        const unitPrice = round2(Math.max(0, reqLine.unit_price ?? origMeta.unitPrice));
+        const lineAmount = round2(reqLine.qty * origMeta.priceRatio * unitPrice);
+        returnTotal = round2(returnTotal + lineAmount);
+
+        const qtyChange = isSalesReturn ? reqLine.qty : -reqLine.qty;
+        const nextQty = round4(Math.max(0, item.current_qty + qtyChange));
+
+        this.repos.movements.create({
+          order_id: retOrder.id,
+          item_id: item.id,
+          move_type: 'ADJUST',
+          qty_change: qtyChange,
+          balance_after: nextQty,
+          unit_price: unitPrice,
+          price_unit: origMeta.priceUnit || item.unit,
+          price_ratio: origMeta.priceRatio,
+          cost_snapshot: origMeta.costSnapshot,
+          line_amount: lineAmount,
+          location_id: origMeta.locationId ?? item.location_id,
+          batch_no: '',
+          partner_name: origOrder.partner_name,
+          note: fullNote,
+        });
+
+        this.repos.items.updateStockSnapshot(item.id, nextQty);
+      }
+
+      const db = this.dbManager.getConnection();
+      db.prepare('UPDATE stock_orders SET total_amount = ? WHERE id = ?').run(
+        returnTotal,
+        retOrder.id
+      );
+
+      // 若开启「优先冲抵原单未结欠款」，自动在原单记一笔退货冲抵核销
+      const shouldOffset = input.offset_unpaid !== false;
+      if (shouldOffset && returnTotal > 0) {
+        const remaining = round2(origOrder.total_amount - origOrder.paid_amount);
+        if (remaining > 0) {
+          const offsetAmount = round2(Math.min(returnTotal, remaining));
+          const nextPaid = Math.min(origOrder.total_amount, round2(origOrder.paid_amount + offsetAmount));
+          const nextStatus: PaymentStatus = nextPaid >= origOrder.total_amount ? 'PAID' : 'PARTIAL';
+          this.repos.payments.create(
+            origOrder.id,
+            offsetAmount,
+            `退货冲抵（${returnNo}）`
+          );
+          this.repos.orders.updatePayment(origOrder.id, nextPaid, nextStatus);
+        }
+      }
+
+      return {
+        returnOrder: this.getOrderDetail(retOrder.id)!,
+        originalOrder: this.getOrderDetail(origOrder.id)!,
+      };
+    });
+  }
+
+  /**
+   * 按客户 / 供应商一键批量核销（FIFO 按最早未结单据依次冲抵）
+   */
+  batchSettlePartner(
+    partnerId: number,
+    direction: 'RECEIVABLE' | 'PAYABLE',
+    amount: number,
+    note = ''
+  ): {
+    partner_id: number;
+    direction: 'RECEIVABLE' | 'PAYABLE';
+    settled_amount: number;
+    settled_orders: Array<{
+      order_id: number;
+      order_no: string;
+      applied_amount: number;
+      next_status: PaymentStatus;
+    }>;
+  } {
+    const cleanAmount = round2(amount);
+    if (cleanAmount <= 0) {
+      throw new AppError(400, 'INVALID_AMOUNT', '批量核销金额必须大于 0');
+    }
+
+    return this.dbManager.runInTransaction(() => {
+      const partner = this.repos.partners.findById(partnerId);
+      if (!partner) {
+        throw new AppError(404, 'PARTNER_NOT_FOUND', '往来单位不存在');
+      }
+
+      const orderType = direction === 'RECEIVABLE' ? 'OUT' : 'IN';
+      const unpaidOrders = this.repos.orders.findUnpaidByPartner(partnerId, orderType);
+      if (unpaidOrders.length === 0) {
+        throw new AppError(
+          400,
+          'NO_UNPAID_ORDERS',
+          direction === 'RECEIVABLE' ? '该客户当前没有待收欠款单据' : '该供应商当前没有待付欠款单据'
+        );
+      }
+
+      const totalUnpaid = round2(
+        unpaidOrders.reduce((sum, o) => sum + Math.max(0, o.total_amount - o.paid_amount), 0)
+      );
+      if (cleanAmount > totalUnpaid + 0.001) {
+        throw new AppError(
+          400,
+          'EXCEEDS_TOTAL_UNPAID',
+          `核销金额 ¥${cleanAmount.toFixed(2)} 超过当前未结总额 ¥${totalUnpaid.toFixed(2)}`
+        );
+      }
+
+      let left = cleanAmount;
+      const settledOrders: Array<{
+        order_id: number;
+        order_no: string;
+        applied_amount: number;
+        next_status: PaymentStatus;
+      }> = [];
+
+      const payNote =
+        note.trim() ||
+        (direction === 'RECEIVABLE' ? '批量回款核销（按时间先后）' : '批量付款核销（按时间先后）');
+
+      for (const order of unpaidOrders) {
+        if (left <= 0.001) break;
+        const remaining = round2(order.total_amount - order.paid_amount);
+        if (remaining <= 0) continue;
+
+        const applied = round2(Math.min(left, remaining));
+        const nextPaid = Math.min(order.total_amount, round2(order.paid_amount + applied));
+        const nextStatus: PaymentStatus = nextPaid >= order.total_amount ? 'PAID' : 'PARTIAL';
+
+        this.repos.payments.create(order.id, applied, payNote);
+        this.repos.orders.updatePayment(order.id, nextPaid, nextStatus);
+
+        settledOrders.push({
+          order_id: order.id,
+          order_no: order.order_no,
+          applied_amount: applied,
+          next_status: nextStatus,
+        });
+        left = round2(left - applied);
+      }
+
+      return {
+        partner_id: partnerId,
+        direction,
+        settled_amount: round2(cleanAmount - Math.max(0, left)),
+        settled_orders: settledOrders,
+      };
     });
   }
 }

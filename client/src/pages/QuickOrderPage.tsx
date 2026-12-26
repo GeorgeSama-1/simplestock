@@ -1,9 +1,12 @@
 import {
+  Archive,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
   ChevronDown,
   ChevronUp,
+  FolderOpen,
+  History,
   Minus,
   Plus,
   Printer,
@@ -20,7 +23,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api';
 import { appToast } from '../components/AppToast';
 import { CreateItemModal } from '../components/CreateItemModal';
-import type { Item, Location, OrderType, Partner, StockOrderDetail } from '../types';
+import type {
+  Item,
+  Location,
+  OrderType,
+  Partner,
+  PartnerLastPrice,
+  StockOrderDetail,
+} from '../types';
 import {
   formatMoney,
   formatNumber,
@@ -46,34 +56,122 @@ interface DraftLine {
   batchNo: string;
 }
 
+interface SavedDraftPayload {
+  mode: OrderType;
+  priceTier: 'sale' | 'wholesale';
+  lines: DraftLine[];
+  selectedPartner: Partner | null;
+  partnerQuery: string;
+  orderNote: string;
+  paymentMode: 'PAID' | 'PARTIAL' | 'UNPAID';
+  customTotal: string;
+  paidAmountInput: string;
+}
+
+interface ParkedOrderRecord extends SavedDraftPayload {
+  id: string;
+  parkedAt: string;
+  totalEstimate: number;
+}
+
+const DRAFT_STORAGE_KEY = 'simplestock_quick_order_draft_v1';
+const PARKED_STORAGE_KEY = 'simplestock_parked_orders_v1';
+const MAX_PARKED_ORDERS = 5;
+
+function readSavedDraft(): SavedDraftPayload | null {
+  try {
+    const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedDraftPayload>;
+    if (!parsed || !Array.isArray(parsed.lines) || parsed.lines.length === 0) return null;
+    return {
+      mode: parsed.mode || 'OUT',
+      priceTier: parsed.priceTier === 'wholesale' ? 'wholesale' : 'sale',
+      lines: parsed.lines,
+      selectedPartner: parsed.selectedPartner ?? null,
+      partnerQuery: parsed.partnerQuery || '',
+      orderNote: parsed.orderNote || '',
+      paymentMode:
+        parsed.paymentMode === 'PARTIAL' || parsed.paymentMode === 'UNPAID'
+          ? parsed.paymentMode
+          : 'PAID',
+      customTotal: parsed.customTotal || '',
+      paidAmountInput: parsed.paidAmountInput || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readParkedOrders(): ParkedOrderRecord[] {
+  try {
+    const raw = localStorage.getItem(PARKED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ParkedOrderRecord[]).slice(0, MAX_PARKED_ORDERS) : [];
+  } catch {
+    return [];
+  }
+}
+
 export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
   initialMode = 'OUT',
   preloadItem,
   onClearPreload,
   onOpenPrintModal,
 }) => {
-  const [mode, setMode] = useState<OrderType>(initialMode);
-  const [priceTier, setPriceTier] = useState<'sale' | 'wholesale'>('sale');
-  const [lines, setLines] = useState<DraftLine[]>([]);
+  const initialDraft = useMemo(() => {
+    const d = readSavedDraft();
+    if (!d) return null;
+    if (preloadItem && d.mode !== initialMode) return null;
+    return d;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [mode, setMode] = useState<OrderType>(initialDraft?.mode ?? initialMode);
+  const [priceTier, setPriceTier] = useState<'sale' | 'wholesale'>(
+    initialDraft?.priceTier ?? 'sale'
+  );
+  const [lines, setLines] = useState<DraftLine[]>(initialDraft?.lines ?? []);
+
+  // 挂单箱与老客户历史价记忆
+  const [parkedOrders, setParkedOrders] = useState<ParkedOrderRecord[]>(() => readParkedOrders());
+  const [parkedPanelOpen, setParkedPanelOpen] = useState(false);
+  const [partnerPriceMap, setPartnerPriceMap] = useState<Map<number, PartnerLastPrice>>(
+    () => new Map()
+  );
 
   // 渐进展开：客户/备注与收款/抹零默认收起，保持极简操作感
-  const [showPartnerNote, setShowPartnerNote] = useState(false);
-  const [showPaymentOptions, setShowPaymentOptions] = useState(false);
+  const [showPartnerNote, setShowPartnerNote] = useState(
+    Boolean(initialDraft?.selectedPartner || initialDraft?.orderNote)
+  );
+  const [showPaymentOptions, setShowPaymentOptions] = useState(
+    Boolean(
+      initialDraft &&
+        (initialDraft.paymentMode !== 'PAID' || initialDraft.customTotal.trim() !== '')
+    )
+  );
 
   // 往来单位
   const [partners, setPartners] = useState<Partner[]>([]);
-  const [partnerQuery, setPartnerQuery] = useState('');
-  const [selectedPartner, setSelectedPartner] = useState<Partner | null>(null);
+  const [partnerQuery, setPartnerQuery] = useState(initialDraft?.partnerQuery ?? '');
+  const [selectedPartner, setSelectedPartner] = useState<Partner | null>(
+    initialDraft?.selectedPartner ?? null
+  );
   const [partnerDropdownOpen, setPartnerDropdownOpen] = useState(false);
   const [showNewPartner, setShowNewPartner] = useState(false);
   const [newPartnerName, setNewPartnerName] = useState('');
   const [newPartnerPhone, setNewPartnerPhone] = useState('');
-  const [orderNote, setOrderNote] = useState('');
+  const [orderNote, setOrderNote] = useState(initialDraft?.orderNote ?? '');
 
   // 结算区
-  const [paymentMode, setPaymentMode] = useState<'PAID' | 'PARTIAL' | 'UNPAID'>('PAID');
-  const [customTotal, setCustomTotal] = useState<string>('');
-  const [paidAmountInput, setPaidAmountInput] = useState<string>('');
+  const [paymentMode, setPaymentMode] = useState<'PAID' | 'PARTIAL' | 'UNPAID'>(
+    initialDraft?.paymentMode ?? 'PAID'
+  );
+  const [customTotal, setCustomTotal] = useState<string>(initialDraft?.customTotal ?? '');
+  const [paidAmountInput, setPaidAmountInput] = useState<string>(
+    initialDraft?.paidAmountInput ?? ''
+  );
 
   // 商品拼音搜索 + 键盘快捷键
   const [searchQuery, setSearchQuery] = useState('');
@@ -104,11 +202,80 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
 
   const prevInitialModeRef = useRef<OrderType>(initialMode);
 
+  // 自动暂存当前开单草稿至 localStorage（切换页面不丢失）
+  useEffect(() => {
+    try {
+      if (lines.length === 0) {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      } else {
+        const payload: SavedDraftPayload = {
+          mode,
+          priceTier,
+          lines,
+          selectedPartner,
+          partnerQuery,
+          orderNote,
+          paymentMode,
+          customTotal,
+          paidAmountInput,
+        };
+        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [
+    mode,
+    priceTier,
+    lines,
+    selectedPartner,
+    partnerQuery,
+    orderNote,
+    paymentMode,
+    customTotal,
+    paidAmountInput,
+  ]);
+
+  // 同步挂单箱至 localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(PARKED_STORAGE_KEY, JSON.stringify(parkedOrders));
+    } catch {
+      // ignore
+    }
+  }, [parkedOrders]);
+
+  // 选中往来单位时，自动拉取该客户/供应商的历史成交价
+  useEffect(() => {
+    if (!selectedPartner || (mode !== 'OUT' && mode !== 'IN')) {
+      setPartnerPriceMap(new Map());
+      return;
+    }
+    let cancelled = false;
+    api
+      .getPartnerLastPrices(selectedPartner.id, mode)
+      .then((list) => {
+        if (cancelled) return;
+        const map = new Map<number, PartnerLastPrice>();
+        for (const p of list) {
+          map.set(p.item_id, p);
+        }
+        setPartnerPriceMap(map);
+      })
+      .catch(() => {
+        if (!cancelled) setPartnerPriceMap(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPartner, mode]);
+
   const resetDraftState = useCallback((nextMode: OrderType) => {
     setMode(nextMode);
     setLines([]);
     setSelectedPartner(null);
     setPartnerQuery('');
+    setPartnerPriceMap(new Map());
     setPartnerDropdownOpen(false);
     setShowPartnerNote(false);
     setShowNewPartner(false);
@@ -240,6 +407,28 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
     []
   );
 
+  const resolveInitialLinePricing = useCallback(
+    (item: Item, targetMode: OrderType, tier: 'sale' | 'wholesale') => {
+      const base = getDefaultPricing(item, targetMode, tier);
+      if (targetMode === 'OUT' || targetMode === 'IN') {
+        const hist = partnerPriceMap.get(item.id);
+        if (hist && hist.unit_price >= 0) {
+          const histBySub =
+            hasSubUnitConversion(item) &&
+            hist.price_unit.trim() === item.sub_unit.trim() &&
+            Math.abs((hist.price_ratio || 1) - item.unit_ratio) < 0.001;
+          return {
+            price: hist.unit_price,
+            bySubUnit: histBySub,
+            unitLabel: histBySub ? item.sub_unit.trim() : item.unit,
+          };
+        }
+      }
+      return base;
+    },
+    [getDefaultPricing, partnerPriceMap]
+  );
+
   const addItemToOrder = useCallback(
     (item: Item, focusQty = true) => {
       setError('');
@@ -273,7 +462,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         const uid = `${item.id}-${Date.now()}`;
         const defaultTargetLoc =
           locations.find((l) => l.id !== item.location_id)?.id || locations[0]?.id || '';
-        const defaultPricing = getDefaultPricing(item, mode, priceTier);
+        const defaultPricing = resolveInitialLinePricing(item, mode, priceTier);
 
         const newLine: DraftLine = {
           uid,
@@ -299,7 +488,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
       setSearchQuery('');
       setDropdownOpen(false);
     },
-    [mode, priceTier, locations, getDefaultPricing]
+    [mode, priceTier, locations, resolveInitialLinePricing]
   );
 
   // 处理从首页/货品库跳转预填商品
@@ -364,7 +553,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         const uid = `${item.id}-${Date.now()}`;
         const defaultTargetLoc =
           locations.find((l) => l.id !== item.location_id)?.id || locations[0]?.id || '';
-        const defaultPricing = getDefaultPricing(item, mode, priceTier);
+        const defaultPricing = resolveInitialLinePricing(item, mode, priceTier);
         const newLine: DraftLine = {
           uid,
           item,
@@ -378,7 +567,7 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         return [...prev, newLine];
       });
     },
-    [mode, priceTier, locations, getDefaultPricing]
+    [mode, priceTier, locations, resolveInitialLinePricing]
   );
 
   const handleSwitchMode = (nextMode: OrderType) => {
@@ -523,6 +712,78 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
 
   const removeLine = (uid: string) => {
     setLines((prev) => prev.filter((l) => l.uid !== uid));
+  };
+
+  const applyAllPartnerPrices = () => {
+    if (partnerPriceMap.size === 0) return;
+    let applied = 0;
+    setLines((prev) =>
+      prev.map((l) => {
+        const hist = partnerPriceMap.get(l.item.id);
+        if (!hist) return l;
+        applied++;
+        const histBySub =
+          hasSubUnitConversion(l.item) &&
+          hist.price_unit.trim() === l.item.sub_unit.trim() &&
+          Math.abs((hist.price_ratio || 1) - l.item.unit_ratio) < 0.001;
+        return {
+          ...l,
+          unitPrice: String(hist.unit_price),
+          priceBySubUnit: histBySub,
+        };
+      })
+    );
+    if (applied > 0) {
+      appToast.success(`已为 ${applied} 项货品套用「${selectedPartner?.name}」的历史成交价`);
+    }
+  };
+
+  const handleParkCurrentOrder = () => {
+    if (lines.length === 0) return;
+    if (parkedOrders.length >= MAX_PARKED_ORDERS) {
+      appToast.error(`挂单箱最多暂存 ${MAX_PARKED_ORDERS} 笔，请先处理或删除旧挂单`);
+      return;
+    }
+    const record: ParkedOrderRecord = {
+      id: `park-${Date.now()}`,
+      parkedAt: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+      totalEstimate: effectiveTotal,
+      mode,
+      priceTier,
+      lines,
+      selectedPartner,
+      partnerQuery,
+      orderNote,
+      paymentMode,
+      customTotal,
+      paidAmountInput,
+    };
+    setParkedOrders((prev) => [record, ...prev].slice(0, MAX_PARKED_ORDERS));
+    resetDraftState(mode);
+    appToast.info('当前单据已挂起，可随时在顶部「挂单」取回');
+  };
+
+  const handleRestoreParkedOrder = (record: ParkedOrderRecord) => {
+    setMode(record.mode);
+    setPriceTier(record.priceTier);
+    setLines(record.lines);
+    setSelectedPartner(record.selectedPartner);
+    setPartnerQuery(record.partnerQuery);
+    setOrderNote(record.orderNote);
+    setPaymentMode(record.paymentMode);
+    setCustomTotal(record.customTotal);
+    setPaidAmountInput(record.paidAmountInput);
+    setShowPartnerNote(Boolean(record.selectedPartner || record.orderNote));
+    setShowPaymentOptions(
+      record.paymentMode !== 'PAID' || record.customTotal.trim() !== ''
+    );
+    setParkedOrders((prev) => prev.filter((p) => p.id !== record.id));
+    setParkedPanelOpen(false);
+    appToast.success('已取回挂单，可继续编辑并提交');
+  };
+
+  const handleDeleteParkedOrder = (id: string) => {
+    setParkedOrders((prev) => prev.filter((p) => p.id !== id));
   };
 
   const handleSubmitOrder = async () => {
@@ -862,6 +1123,60 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {(() => {
+                  const hist = partnerPriceMap.get(line.item.id);
+                  if (!hist || !selectedPartner) return null;
+                  const histBySub =
+                    hasSubUnitConversion(line.item) &&
+                    hist.price_unit.trim() === line.item.sub_unit.trim() &&
+                    Math.abs((hist.price_ratio || 1) - line.item.unit_ratio) < 0.001;
+                  const samePrice =
+                    Math.abs((Number(line.unitPrice) || 0) - hist.unit_price) < 0.001 &&
+                    line.priceBySubUnit === histBySub;
+                  const histUnit = hist.price_unit || line.item.unit;
+                  return (
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="inline-flex items-center gap-1 text-slate-400">
+                        <History className="h-3 w-3 text-[#D9463B]/75" />
+                        <span>
+                          {selectedPartner.name}上次成交：
+                          <span className="font-mono tabular-nums font-medium text-slate-600">
+                            {formatMoney(hist.unit_price)}/{histUnit}
+                          </span>
+                        </span>
+                      </span>
+                      {samePrice ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const dp = getDefaultPricing(line.item, mode, priceTier);
+                            updateLine(line.uid, {
+                              unitPrice: String(dp.price),
+                              priceBySubUnit: dp.bySubUnit,
+                            });
+                          }}
+                          className="text-slate-400 hover:text-slate-600 cursor-pointer whitespace-nowrap"
+                        >
+                          恢复标价
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateLine(line.uid, {
+                              unitPrice: String(hist.unit_price),
+                              priceBySubUnit: histBySub,
+                            })
+                          }
+                          className="font-medium text-[#D9463B] hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          套用历史价
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {bySub && qtyNum > 0 && (
                   <div className="flex items-center justify-between gap-2 rounded-lg bg-[#FAFBFD] px-2.5 py-1 text-[11px] font-mono tabular-nums text-slate-500">
@@ -1229,13 +1544,24 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
 
         <div className="flex items-center gap-2 shrink-0">
           {lines.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setLines([])}
-              className="btn-secondary h-10 rounded-xl px-3.5 text-xs font-medium text-slate-500 whitespace-nowrap cursor-pointer"
-            >
-              清空
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleParkCurrentOrder}
+                className="btn-secondary inline-flex h-10 items-center gap-1 rounded-xl px-3 text-xs font-medium text-slate-600 whitespace-nowrap cursor-pointer"
+                title="暂存当前单据到挂单箱，方便先服务下一位顾客"
+              >
+                <Archive className="h-3.5 w-3.5 text-slate-400" />
+                挂单
+              </button>
+              <button
+                type="button"
+                onClick={() => setLines([])}
+                className="btn-secondary h-10 rounded-xl px-3.5 text-xs font-medium text-slate-500 whitespace-nowrap cursor-pointer"
+              >
+                清空
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -1284,6 +1610,16 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
         </div>
 
         <div className="flex items-center gap-2 ml-auto">
+          {parkedOrders.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setParkedPanelOpen((v) => !v)}
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[#C8382E] bg-[#FFF2F0] whitespace-nowrap cursor-pointer"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-[#D9463B]" />
+              <span>挂单 ({parkedOrders.length})</span>
+            </button>
+          )}
           {lastCreatedOrder && (
             <button
               type="button"
@@ -1319,6 +1655,56 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
           )}
         </div>
       </div>
+
+      {/* 挂单箱列表展开卡 */}
+      {parkedPanelOpen && parkedOrders.length > 0 && (
+        <div className="surface-card p-3.5 space-y-2 animate-fade-in">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-[#1F2329]">暂存挂单箱（最多 {MAX_PARKED_ORDERS} 笔）</span>
+            <button
+              type="button"
+              onClick={() => setParkedPanelOpen(false)}
+              className="text-slate-400 hover:text-slate-600 cursor-pointer"
+            >
+              收起
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {parkedOrders.map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-[#EEF0F4] bg-[#FAFBFD] px-3 py-2.5 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-medium text-[#1F2329] truncate">
+                    {p.selectedPartner?.name || p.partnerQuery || '散客'} · {p.lines.length} 项
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-400 font-mono tabular-nums">
+                    {p.parkedAt} · {formatMoney(p.totalEstimate)}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleRestoreParkedOrder(p)}
+                    className="btn-primary rounded-lg px-2.5 py-1 text-[11px] font-medium whitespace-nowrap cursor-pointer"
+                  >
+                    取回
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteParkedOrder(p.id)}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                    aria-label="删除挂单"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-2xl bg-rose-50/90 ring-1 ring-inset ring-rose-600/15 px-4 py-3 text-xs text-rose-700">
@@ -1523,13 +1909,27 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                         {lines.length} 项
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setLines([])}
-                      className="text-xs text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
-                    >
-                      清空清单
-                    </button>
+                    <div className="flex items-center gap-3">
+                      {selectedPartner &&
+                        (mode === 'OUT' || mode === 'IN') &&
+                        lines.some((l) => partnerPriceMap.has(l.item.id)) && (
+                          <button
+                            type="button"
+                            onClick={applyAllPartnerPrices}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#D9463B] hover:underline cursor-pointer"
+                          >
+                            <History className="h-3 w-3" />
+                            一键套用历史价
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        onClick={() => setLines([])}
+                        className="text-xs text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                      >
+                        清空清单
+                      </button>
+                    </div>
                   </div>
                   {renderCartLines()}
                 </>
@@ -1800,6 +2200,13 @@ export const QuickOrderPage: React.FC<QuickOrderPageProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleParkCurrentOrder}
+                  className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  挂单
+                </button>
                 <button
                   type="button"
                   onClick={() => setLines([])}

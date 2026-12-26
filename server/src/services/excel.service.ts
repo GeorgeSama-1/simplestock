@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import type { Repositories } from '../repositories/index.ts';
-import type { Item, StockMovement } from '../repositories/types.ts';
+import type { Item, StockMovement, StockOrder } from '../repositories/types.ts';
 import type { StockService } from './stock.service.ts';
 
 export interface ImportItemRow {
@@ -153,6 +153,60 @@ export class ExcelService {
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '库存流水记录');
+    return Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+  }
+
+  buildOrdersExportBuffer(orders: StockOrder[], hideCost = false): Buffer {
+    const paymentLabels: Record<string, string> = {
+      PAID: '已结清',
+      PARTIAL: '部分结',
+      UNPAID: '未结清',
+      NONE: '无需结算',
+    };
+
+    const getOrderTypeLabel = (o: StockOrder) => {
+      if (o.order_tag === 'SALES_RETURN') return '销售退货';
+      if (o.order_tag === 'PURCHASE_RETURN') return '采购退货';
+      if (o.order_tag === 'VOID_REVERSAL') return '红冲冲销';
+      return MOVE_TYPE_LABELS[o.order_type] || o.order_type;
+    };
+
+    const rows = orders.map((o) => {
+      const maskPurchase = hideCost && (o.order_type === 'IN' || o.order_tag === 'PURCHASE_RETURN');
+      const unpaid = Math.max(0, Number((o.total_amount - o.paid_amount).toFixed(2)));
+      return {
+        开单时间: o.created_at,
+        单号: o.order_no,
+        单据类型: getOrderTypeLabel(o),
+        单据状态: o.is_voided === 1 ? '已作废' : '正常',
+        往来单位: o.partner_name || '散客/内部',
+        商品行数: o.item_count ?? 0,
+        总数量: o.total_qty ?? 0,
+        单据金额: maskPurchase ? '••••' : o.total_amount,
+        已结金额: maskPurchase ? '••••' : o.paid_amount,
+        未结余额: maskPurchase ? '••••' : o.is_voided === 1 ? 0 : unpaid,
+        结算状态: o.is_voided === 1 ? '已作废' : paymentLabels[o.payment_status] || o.payment_status,
+        备注: o.is_voided === 1 && o.void_reason ? `${o.note ? `${o.note} / ` : ''}作废原因：${o.void_reason}` : o.note || '',
+      };
+    });
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 20 },
+      { wch: 20 },
+      { wch: 10 },
+      { wch: 8 },
+      { wch: 18 },
+      { wch: 8 },
+      { wch: 10 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 28 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '单据台账');
     return Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
   }
 

@@ -1,12 +1,18 @@
 import type {
   AppSettings,
+  BackupSnapshotInfo,
+  BackupStatus,
   DashboardData,
   Item,
   Location,
   OrderType,
+  PaginatedResult,
   Partner,
+  PartnerLastPrice,
+  PartnerStatement,
   PartnerType,
   PaymentStatus,
+  ReportSummary,
   StockMovement,
   StockOrder,
   StockOrderDetail,
@@ -169,6 +175,10 @@ export const api = {
   downloadFile,
 
   getDashboard: () => request<DashboardData>('/api/dashboard'),
+  getReportSummary: (params?: { startDate?: string; endDate?: string }) =>
+    request<{ data: ReportSummary }>(`/api/reports/summary${buildQuery(params || {})}`).then(
+      (r) => r.data
+    ),
 
   // Locations
   getLocations: () => request<{ data: Location[] }>('/api/locations').then((r) => r.data),
@@ -208,6 +218,41 @@ export const api = {
     }).then((r) => r.data),
   deletePartner: (id: number) =>
     request<{ ok: boolean }>(`/api/partners/${id}`, { method: 'DELETE' }),
+  getPartnerLastPrices: (partnerId: number, orderType: 'OUT' | 'IN' = 'OUT') =>
+    request<{ data: PartnerLastPrice[] }>(
+      `/api/partners/${partnerId}/last-prices${buildQuery({ orderType })}`
+    ).then((r) => r.data),
+  getPartnerStatement: (
+    partnerId: number,
+    params?: { startDate?: string; endDate?: string; onlyUnpaid?: boolean }
+  ) =>
+    request<{ data: PartnerStatement }>(
+      `/api/partners/${partnerId}/statement${buildQuery({
+        startDate: params?.startDate,
+        endDate: params?.endDate,
+        onlyUnpaid: params?.onlyUnpaid ? '1' : undefined,
+      })}`
+    ).then((r) => r.data),
+  batchSettlePartner: (
+    partnerId: number,
+    body: { direction: 'RECEIVABLE' | 'PAYABLE'; amount: number; note?: string }
+  ) =>
+    request<{
+      data: {
+        partner_id: number;
+        direction: 'RECEIVABLE' | 'PAYABLE';
+        settled_amount: number;
+        settled_orders: Array<{
+          order_id: number;
+          order_no: string;
+          applied_amount: number;
+          next_status: PaymentStatus;
+        }>;
+      };
+    }>(`/api/partners/${partnerId}/settle`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).then((r) => r.data),
 
   // Items
   getItems: (params?: {
@@ -216,6 +261,13 @@ export const api = {
     category?: string;
     status?: string;
   }) => request<{ data: Item[] }>(`/api/items${buildQuery(params || {})}`).then((r) => r.data),
+  getItemsWithMeta: (params?: {
+    q?: string;
+    locationId?: number | string;
+    category?: string;
+    status?: string;
+  }) =>
+    request<{ data: Item[]; archivedCount?: number }>(`/api/items${buildQuery(params || {})}`),
   getItemDetail: (id: number) =>
     request<{ data: Item; movements: StockMovement[] }>(`/api/items/${id}`),
   getCategories: () => request<{ data: string[] }>('/api/items/categories').then((r) => r.data),
@@ -253,6 +305,8 @@ export const api = {
     }).then((r) => r.data),
   archiveItem: (id: number) =>
     request<{ ok: boolean }>(`/api/items/${id}`, { method: 'DELETE' }),
+  restoreItem: (id: number) =>
+    request<{ data: Item }>(`/api/items/${id}/restore`, { method: 'PUT' }).then((r) => r.data),
   importItems: (rows: Array<Record<string, unknown>>) =>
     request<{
       data: {
@@ -274,8 +328,22 @@ export const api = {
     startDate?: string;
     endDate?: string;
     q?: string;
+    limit?: number;
+    offset?: number;
   }) =>
-    request<{ data: StockOrder[] }>(`/api/orders${buildQuery(params || {})}`).then((r) => r.data),
+    request<PaginatedResult<StockOrder>>(`/api/orders${buildQuery(params || {})}`).then(
+      (r) => r.data
+    ),
+  getOrdersPage: (params?: {
+    orderType?: OrderType | 'ALL';
+    paymentStatus?: PaymentStatus | 'ALL' | 'OPEN';
+    partnerId?: number | string;
+    startDate?: string;
+    endDate?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => request<PaginatedResult<StockOrder>>(`/api/orders${buildQuery(params || {})}`),
   getOrderDetail: (id: number) =>
     request<{ data: StockOrderDetail }>(`/api/orders/${id}`).then((r) => r.data),
   createOrder: (body: {
@@ -308,6 +376,29 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ amount, note }),
     }).then((r) => r.data),
+  voidOrder: (orderId: number, reason?: string) =>
+    request<{ data: { original: StockOrderDetail; reversal: StockOrderDetail } }>(
+      `/api/orders/${orderId}/void`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ).then((r) => r.data),
+  returnOrder: (
+    orderId: number,
+    body: {
+      lines: Array<{ item_id: number; qty: number; unit_price?: number }>;
+      offset_unpaid?: boolean;
+      note?: string;
+    }
+  ) =>
+    request<{ data: { returnOrder: StockOrderDetail; originalOrder: StockOrderDetail } }>(
+      `/api/orders/${orderId}/return`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ).then((r) => r.data),
 
   // Movements
   getMovements: (params?: {
@@ -318,10 +409,21 @@ export const api = {
     endDate?: string;
     q?: string;
     limit?: number;
+    offset?: number;
   }) =>
-    request<{ data: StockMovement[] }>(`/api/movements${buildQuery(params || {})}`).then(
+    request<PaginatedResult<StockMovement>>(`/api/movements${buildQuery(params || {})}`).then(
       (r) => r.data
     ),
+  getMovementsPage: (params?: {
+    itemId?: number;
+    moveType?: OrderType | 'ALL';
+    locationId?: number | string;
+    startDate?: string;
+    endDate?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => request<PaginatedResult<StockMovement>>(`/api/movements${buildQuery(params || {})}`),
 
   // Settings
   getSettings: () => request<{ data: AppSettings }>('/api/settings').then((r) => r.data),
@@ -331,7 +433,12 @@ export const api = {
       body: JSON.stringify(body),
     }).then((r) => r.data),
 
-  // Backup restore
+  // Backup status, snapshots & restore
+  getBackupStatus: () => request<{ data: BackupStatus }>('/api/backup/status').then((r) => r.data),
+  createBackupSnapshot: () =>
+    request<{ data: BackupSnapshotInfo }>('/api/backup/snapshot', { method: 'POST' }).then(
+      (r) => r.data
+    ),
   restoreDatabase: (file: File) => {
     const fd = new FormData();
     fd.append('file', file);

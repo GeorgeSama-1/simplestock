@@ -5,8 +5,9 @@ export interface ItemFilter {
   q?: string;
   locationId?: number;
   category?: string;
-  status?: 'all' | 'low' | 'out' | 'normal';
+  status?: 'all' | 'low' | 'out' | 'normal' | 'archived';
   includeArchived?: boolean;
+  archivedOnly?: boolean;
 }
 
 export interface CreateItemRecord {
@@ -60,7 +61,9 @@ export class ItemRepository {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
-    if (!filter.includeArchived) {
+    if (filter.archivedOnly || filter.status === 'archived') {
+      clauses.push('i.is_archived = 1');
+    } else if (!filter.includeArchived) {
       clauses.push('i.is_archived = 0');
     }
 
@@ -284,6 +287,25 @@ export class ItemRepository {
       )
       .run(id);
     return Number(res.changes) > 0;
+  }
+
+  restore(id: number): Item | null {
+    const db = this.dbManager.getConnection();
+    const res = db
+      .prepare(
+        "UPDATE items SET is_archived = 0, updated_at = datetime('now', 'localtime') WHERE id = ?"
+      )
+      .run(id);
+    if (Number(res.changes) === 0) return null;
+    return this.findById(id);
+  }
+
+  countArchived(): number {
+    const db = this.dbManager.getConnection();
+    const row = db
+      .prepare('SELECT COUNT(*) AS cnt FROM items WHERE is_archived = 1')
+      .get() as { cnt: number };
+    return Number(row?.cnt || 0);
   }
 
   getCategories(): string[] {

@@ -84,7 +84,9 @@ export default function App() {
   const [quickOrderMode, setQuickOrderMode] = useState<OrderType>('OUT');
   const [preloadOrderItem, setPreloadOrderItem] = useState<Item | null>(null);
   const [ordersPaymentFilter, setOrdersPaymentFilter] = useState<PaymentStatus | 'ALL' | 'OPEN'>('ALL');
+  const [ordersOrderTypeFilter, setOrdersOrderTypeFilter] = useState<OrderType | 'ALL'>('ALL');
   const [ordersPartnerId, setOrdersPartnerId] = useState<number | null>(null);
+  const [settingsSection, setSettingsSection] = useState<'shop' | 'backup' | 'security'>('shop');
   const [printOrder, setPrintOrder] = useState<StockOrderDetail | null>(null);
 
   const checkAuthStatus = useCallback(async (withRetry = true) => {
@@ -203,6 +205,7 @@ export default function App() {
   const handleSelectPartnerGlobal = (partner: Partner) => {
     setOrdersPartnerId(partner.id);
     setOrdersPaymentFilter('ALL');
+    setOrdersOrderTypeFilter('ALL');
     navigate('orders-partners');
   };
 
@@ -210,7 +213,11 @@ export default function App() {
     if (tab === 'inventory') setInventoryStatusFilter('all');
     if (tab === 'orders-partners') {
       setOrdersPaymentFilter('ALL');
+      setOrdersOrderTypeFilter('ALL');
       setOrdersPartnerId(null);
+    }
+    if (tab === 'settings') {
+      setSettingsSection('shop');
     }
     navigate(tab);
   };
@@ -487,10 +494,21 @@ export default function App() {
                   setInventoryStatusFilter('low');
                   navigate('inventory');
                 }}
-                onGoUnpaidOrders={() => {
-                  setOrdersPaymentFilter('OPEN');
+                onGoAllOrders={() => {
+                  setOrdersPaymentFilter('ALL');
+                  setOrdersOrderTypeFilter('ALL');
                   setOrdersPartnerId(null);
                   navigate('orders-partners');
+                }}
+                onGoUnpaidOrders={(orderType) => {
+                  setOrdersPaymentFilter('OPEN');
+                  setOrdersOrderTypeFilter(orderType ?? 'ALL');
+                  setOrdersPartnerId(null);
+                  navigate('orders-partners');
+                }}
+                onGoBackup={() => {
+                  setSettingsSection('backup');
+                  navigate('settings');
                 }}
                 onQuickRestock={(item) => handleStartOrder('IN', item)}
                 onStartOrder={(mode) => handleStartOrder(mode)}
@@ -521,7 +539,9 @@ export default function App() {
             {activeTab === 'orders-partners' && (
               <OrdersPartnersPage
                 privacyMode={privacyMode}
+                settings={settings}
                 initialPaymentFilter={ordersPaymentFilter}
+                initialOrderTypeFilter={ordersOrderTypeFilter}
                 initialPartnerId={ordersPartnerId}
                 onClearExternalFilter={() => setOrdersPartnerId(null)}
                 onOpenPrintModal={(order) => setPrintOrder(order)}
@@ -534,9 +554,11 @@ export default function App() {
               <SettingsPage
                 privacyMode={privacyMode}
                 authMode={authMode}
+                initialSection={settingsSection}
                 onAuthTokenRefreshed={(token) => setAuthToken(token)}
                 onSettingsUpdated={(s) => setSettings(s)}
                 onDatabaseRestored={() => {
+                  void checkAuthStatus(false);
                   void loadSettings();
                   setRefreshNonce((n) => n + 1);
                 }}

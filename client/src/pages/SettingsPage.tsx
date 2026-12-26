@@ -3,9 +3,11 @@ import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  Clock,
   Database,
   Download,
   FileSpreadsheet,
+  HardDrive,
   MapPin,
   Plus,
   ShieldCheck,
@@ -17,12 +19,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { api, type AuthMode } from '../api';
 import { appToast } from '../components/AppToast';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { InstallApp } from '../components/InstallApp';
-import type { AppSettings, Location } from '../types';
+import type { AppSettings, BackupStatus, Location } from '../types';
+import { formatDateTime } from '../utils/format';
 
 interface SettingsPageProps {
   privacyMode: boolean;
   authMode: AuthMode;
+  initialSection?: 'shop' | 'backup' | 'security';
   onAuthTokenRefreshed: (token: string) => void;
   onSettingsUpdated: (settings: AppSettings) => void;
   onDatabaseRestored: () => void;
@@ -49,11 +54,16 @@ interface ParsedImportRow {
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   privacyMode,
   authMode,
+  initialSection = 'shop',
   onAuthTokenRefreshed,
   onSettingsUpdated,
   onDatabaseRestored,
 }) => {
-  const [activeSection, setActiveSection] = useState<'shop' | 'backup' | 'security'>('shop');
+  const [activeSection, setActiveSection] = useState<'shop' | 'backup' | 'security'>(initialSection);
+
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection]);
 
   // 基础设置（支持修改后失焦/回车自动保存，像原生 App 设置页一样免点保存按钮）
   const [shopName, setShopName] = useState('');
@@ -69,6 +79,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [newLocName, setNewLocName] = useState('');
   const [newLocDesc, setNewLocDesc] = useState('');
   const [locError, setLocError] = useState('');
+  const [pendingDeleteLoc, setPendingDeleteLoc] = useState<Location | null>(null);
+  const [deletingLoc, setDeletingLoc] = useState(false);
 
   // Excel 批量导入
   const [previewRows, setPreviewRows] = useState<ParsedImportRow[]>([]);
@@ -81,7 +93,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   } | null>(null);
   const [importError, setImportError] = useState('');
 
-  // 数据库恢复
+  // 数据库备份状态、快照与恢复
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [creatingSnapshot, setCreatingSnapshot] = useState(false);
   const [pendingDbFile, setPendingDbFile] = useState<File | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [restoreMsg, setRestoreMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -94,6 +108,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [changingPwd, setChangingPwd] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const loadBackupStatus = useCallback(async () => {
+    try {
+      const status = await api.getBackupStatus();
+      setBackupStatus(status);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     const [settings, locs] = await Promise.all([api.getSettings(), api.getLocations()]);
     setShopName(settings.shop_name);
@@ -102,7 +125,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setOrderFooterNote(settings.order_footer_note);
     savedSettingsRef.current = settings;
     setLocations(locs);
-  }, []);
+    void loadBackupStatus();
+  }, [loadBackupStatus]);
 
   useEffect(() => {
     void loadAll();
@@ -168,17 +192,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
-  const handleDeleteLocation = async (id: number) => {
+  const handleConfirmDeleteLocation = async () => {
+    if (!pendingDeleteLoc) return;
     setLocError('');
+    setDeletingLoc(true);
     try {
-      await api.deleteLocation(id);
+      await api.deleteLocation(pendingDeleteLoc.id);
       const locs = await api.getLocations();
       setLocations(locs);
-      appToast.info('已删除库区');
+      appToast.info(`已删除库区「${pendingDeleteLoc.name}」`);
+      setPendingDeleteLoc(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '删除库区失败';
       setLocError(msg);
       appToast.error(msg);
+      setPendingDeleteLoc(null);
+    } finally {
+      setDeletingLoc(false);
     }
   };
 
@@ -269,8 +299,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setDownloadingKey(key);
     try {
       await api.downloadFile(url, fallbackName);
-    } catch (err) {
       if (key === 'backup') {
+        appToast.success('已导出完整数据库备份');
+        void loadBackupStatus();
+      }
+    } catch (err) {
+      if (key === 'backup' || key.startsWith('snap-')) {
         setRestoreMsg({
           type: 'err',
           text: err instanceof Error ? err.message : '数据库导出失败',
@@ -280,6 +314,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       }
     } finally {
       setDownloadingKey(null);
+    }
+  };
+
+  const handleCreateSnapshot = async () => {
+    setCreatingSnapshot(true);
+    setRestoreMsg(null);
+    try {
+      const snap = await api.createBackupSnapshot();
+      appToast.success(`已生成本地快照 ${snap.filename}`);
+      setRestoreMsg({
+        type: 'ok',
+        text: `已保存服务器本地快照：${snap.filename}（${(snap.size / 1024).toFixed(1)} KB）`,
+      });
+      await loadBackupStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '生成本地快照失败';
+      setRestoreMsg({ type: 'err', text: msg });
+      appToast.error(msg);
+    } finally {
+      setCreatingSnapshot(false);
     }
   };
 
@@ -528,7 +582,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <button
                     type="button"
                     disabled={locations.length <= 1}
-                    onClick={() => void handleDeleteLocation(loc.id)}
+                    onClick={() => setPendingDeleteLoc(loc)}
                     className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30 transition-colors cursor-pointer"
                     title="删除库区"
                   >
@@ -693,14 +747,61 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {/* 4. 数据备份与恢复 */}
       <section className="surface-card overflow-hidden">
-        <div className="surface-header px-4 sm:px-5 py-3 flex items-center gap-2">
-          <Database className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
-          <h2 className="text-sm font-semibold text-[#1F2329]">数据备份与恢复</h2>
+        <div className="surface-header px-4 sm:px-5 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Database className="h-4 w-4 text-slate-500 shrink-0" strokeWidth={1.85} />
+            <h2 className="text-sm font-semibold text-[#1F2329]">数据备份与恢复</h2>
+          </div>
+          {backupStatus && (() => {
+            const needsReminder =
+              backupStatus.days_since_backup === null || backupStatus.days_since_backup >= 7;
+            return (
+              <span
+                className={`text-[11px] font-medium whitespace-nowrap ${
+                  needsReminder ? 'text-amber-700' : 'text-emerald-700'
+                }`}
+              >
+                {needsReminder
+                  ? '建议导出本地备份'
+                  : backupStatus.days_since_backup === 0
+                    ? '今天已备份'
+                    : `${backupStatus.days_since_backup} 天前已备份`}
+              </span>
+            );
+          })()}
         </div>
         <div className="p-4 sm:p-5 space-y-4">
           <p className="text-xs leading-relaxed text-slate-600">
-            定期把整店货品、单据和账目导出为一个备份文件保存，换手机、换电脑或迁移服务器时直接上传即可恢复。恢复前系统会自动留一份旧数据备份，防止误操作覆盖。
+            系统每日会自动在服务器留存一份本地快照（保留最近 14 份）。建议同时定期导出完整数据库文件保存到电脑或网盘，换机或迁移时直接上传即可无损恢复。
           </p>
+
+          {backupStatus && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-xl bg-[#F6F7F9] ring-1 ring-inset ring-slate-900/5 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2 text-slate-600">
+                <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <span>
+                  最近手动导出/快照：
+                  <span className="font-mono font-medium text-[#111318]">
+                    {backupStatus.last_backup_at ? formatDateTime(backupStatus.last_backup_at) : '暂无记录'}
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-slate-600">
+                <HardDrive className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <span>
+                  服务器快照：
+                  <span className="font-mono font-medium text-[#111318]">
+                    {backupStatus.snapshots.length} 份
+                  </span>
+                  {backupStatus.snapshots[0] && (
+                    <span className="text-slate-400 ml-1">
+                      （最新 {formatDateTime(backupStatus.snapshots[0].created_at)}）
+                    </span>
+                  )}
+                </span>
+              </div>
+            </div>
+          )}
 
           {restoreMsg && (
             <div
@@ -725,6 +826,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             >
               <Download className="h-3.5 w-3.5" />
               {downloadingKey === 'backup' ? '正在生成快照...' : '导出完整数据库 (.db)'}
+            </button>
+
+            <button
+              type="button"
+              disabled={creatingSnapshot}
+              onClick={() => void handleCreateSnapshot()}
+              className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs whitespace-nowrap disabled:opacity-50 cursor-pointer"
+            >
+              <HardDrive className="h-3.5 w-3.5 text-slate-500" />
+              {creatingSnapshot ? '生成中...' : '立即生成本地快照'}
             </button>
 
             <label className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs whitespace-nowrap cursor-pointer">
@@ -773,6 +884,71 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 >
                   {restoring ? '校验并恢复中...' : '确认安全恢复'}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* 服务器本地快照列表 */}
+          {backupStatus && backupStatus.snapshots.length > 0 && (
+            <div className="pt-2 border-t border-[#EEF0F4] space-y-2">
+              <div className="text-xs font-medium text-[#1F2329]">
+                服务器自动 / 手动备份快照（最多保留近期快照）
+              </div>
+              <div className="divide-y divide-[#EEF0F4] rounded-xl border border-[#ECEEF2] overflow-hidden">
+                {backupStatus.snapshots.slice(0, 10).map((snap) => {
+                  const kindLabel =
+                    snap.kind === 'auto'
+                      ? '每日自动'
+                      : snap.kind === 'manual'
+                        ? '手动快照'
+                        : '恢复前留档';
+                  const kindClass =
+                    snap.kind === 'auto'
+                      ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/15'
+                      : snap.kind === 'manual'
+                        ? 'bg-blue-50 text-blue-700 ring-blue-600/15'
+                        : 'bg-amber-50 text-amber-800 ring-amber-600/15';
+                  const sizeLabel =
+                    snap.size >= 1024 * 1024
+                      ? `${(snap.size / (1024 * 1024)).toFixed(2)} MB`
+                      : `${(snap.size / 1024).toFixed(1)} KB`;
+                  const dlKey = `snap-${snap.filename}`;
+                  return (
+                    <div
+                      key={snap.filename}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs hover:bg-[#F8F9FB]"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset whitespace-nowrap ${kindClass}`}
+                          >
+                            {kindLabel}
+                          </span>
+                          <span className="font-mono text-[#111318] truncate">{snap.filename}</span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] font-mono text-slate-400">
+                          {formatDateTime(snap.created_at)} · {sizeLabel}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={downloadingKey === dlKey}
+                        onClick={() =>
+                          void handleDownloadFile(
+                            dlKey,
+                            `/api/backup/snapshots/${encodeURIComponent(snap.filename)}`,
+                            snap.filename
+                          )
+                        }
+                        className="btn-secondary inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                      >
+                        <Download className="h-3 w-3 text-slate-500" />
+                        {downloadingKey === dlKey ? '下载中...' : '下载'}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -883,6 +1059,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       </section>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteLoc)}
+        title={pendingDeleteLoc ? `确认删除库区「${pendingDeleteLoc.name}」？` : ''}
+        description={
+          pendingDeleteLoc && (pendingDeleteLoc.item_count || 0) > 0
+            ? `该库区下仍有 ${pendingDeleteLoc.item_count} 种商品，删除时如仍有关联货品会被拦截。请确认已将货品移至其他库区。`
+            : '删除后该库区将从列表中移除，且无法直接撤销。'
+        }
+        confirmLabel="确认删除"
+        tone="danger"
+        loading={deletingLoc}
+        onConfirm={() => void handleConfirmDeleteLocation()}
+        onCancel={() => setPendingDeleteLoc(null)}
+      />
     </div>
   );
 };

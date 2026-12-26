@@ -647,4 +647,311 @@ describe('Simple Inventory 核心事务、成本核算与迁移完整性测试',
       1200
     );
   });
+
+  it('整单抹零优惠后，今日毛利与本月毛利口径一致（按实收口径扣除抹零金额）', () => {
+    const statsBefore = repos.orders.getDashboardStats();
+
+    const item = stockService.createItem({
+      name: '抹零测试花茶',
+      unit: '罐',
+      cost_price: 50,
+      sale_price: 83,
+      initial_qty: 10,
+    });
+
+    // 原明细合计 3 * 83 = 249，整单抹零为 240（优惠 9 元），成本 3 * 50 = 150 -> 毛利应为 90
+    const order = stockService.createOrder({
+      order_type: 'OUT',
+      payment_mode: 'PAID',
+      total_amount_override: 240,
+      lines: [{ item_id: item.id, qty: 3, unit_price: 83 }],
+    });
+    assert.equal(order.total_amount, 240);
+
+    const statsAfter = repos.orders.getDashboardStats();
+    assert.equal(Number((statsAfter.today_sales - statsBefore.today_sales).toFixed(2)), 240);
+    assert.equal(Number((statsAfter.today_profit - statsBefore.today_profit).toFixed(2)), 90);
+    assert.equal(Number((statsAfter.monthly_profit - statsBefore.monthly_profit).toFixed(2)), 90);
+  });
+
+  it('单据作废红冲：销售单与采购单原子回滚库存、剔除毛利与欠款、防止超扣与重复作废', () => {
+    const customer = stockService.createPartner({ name: '作废测试客户', type: 'CUSTOMER' });
+    const item = stockService.createItem({
+      name: '红冲测试核桃',
+      unit: '箱',
+      cost_price: 100,
+      sale_price: 150,
+      initial_qty: 0,
+    });
+
+    const inOrder = stockService.createOrder({
+      order_type: 'IN',
+      payment_mode: 'UNPAID',
+      lines: [{ item_id: item.id, qty: 10, unit_price: 100 }],
+    });
+    assert.equal(repos.items.findById(item.id)!.current_qty, 10);
+
+    const statsBeforeSale = repos.orders.getDashboardStats();
+    const outOrder = stockService.createOrder({
+      order_type: 'OUT',
+      partner_id: customer.id,
+      payment_mode: 'UNPAID',
+      lines: [{ item_id: item.id, qty: 4, unit_price: 150 }],
+    });
+    assert.equal(repos.items.findById(item.id)!.current_qty, 6);
+    assert.equal(repos.partners.findAll().find((p) => p.id === customer.id)!.receivable_amount, 600);
+
+    // 采购单在库存不足（当前 6 < 入库 10）时尝试作废应被拦截
+    assert.throws(
+      () => stockService.voidOrder(inOrder.id, '误录入库'),
+      (err: unknown) => err instanceof AppError && err.code === 'INSUFFICIENT_STOCK_FOR_VOID'
+    );
+
+    // 作废销售单：库存从 6 恢复到 10，客户欠款清零，看板销售/毛利回到出库前
+    const voidRes = stockService.voidOrder(outOrder.id, '客户取消订单');
+    assert.equal(voidRes.original.is_voided, 1);
+    assert.equal(voidRes.original.void_reason, '客户取消订单');
+    assert.equal(voidRes.reversal.order_tag, 'VOID_REVERSAL');
+    assert.equal(voidRes.reversal.ref_order_id, outOrder.id);
+    assert.equal(repos.items.findById(item.id)!.current_qty, 10);
+    assert.equal(repos.partners.findAll().find((p) => p.id === customer.id)!.receivable_amount, 0);
+
+    const statsAfterVoid = repos.orders.getDashboardStats();
+    assert.equal(
+      Number((statsAfterVoid.today_sales - statsBeforeSale.today_sales).toFixed(2)),
+      0
+    );
+    assert.equal(
+      Number((statsAfterVoid.monthly_profit - statsBeforeSale.monthly_profit).toFixed(2)),
+      0
+    );
+
+    // 已作废单据不允许重复作废或继续核销
+    assert.throws(
+      () => stockService.voidOrder(outOrder.id),
+      (err: unknown) => err instanceof AppError && err.code === 'ALREADY_VOIDED'
+    );
+    assert.throws(
+      () => stockService.recordPayment(outOrder.id, 100),
+      (err: unknown) => err instanceof AppError && err.code === 'ORDER_VOIDED'
+    );
+
+    // 此时库存回到 10，采购单可以顺利作废回滚至 0
+    const voidIn = stockService.voidOrder(inOrder.id, '供应商撤单');
+    assert.equal(voidIn.original.is_voided, 1);
+    assert.equal(repos.items.findById(item.id)!.current_qty, 0);
+  });
+
+  it('销售退货单：部分退货回补库存、防超退、自动冲抵未结欠款并扣减净销售与毛利', () => {
+    const customer = stockService.createPartner({ name: '退货测试客户', type: 'CUSTOMER' });
+    const item = stockService.createItem({
+      name: '退货测试腰果',
+      unit: '箱',
+      cost_price: 80,
+      sale_price: 120,
+      initial_qty: 10,
+    });
+
+    const statsBefore = repos.orders.getDashboardStats();
+
+    // 挂账卖 5 箱 @120 = 600（成本 400，毛利 200）
+    const outOrder = stockService.createOrder({
+      order_type: 'OUT',
+      partner_id: customer.id,
+      payment_mode: 'UNPAID',
+      lines: [{ item_id: item.id, qty: 5, unit_price: 120 }],
+    });
+    assert.equal(repos.items.findById(item.id)!.current_qty, 5);
+
+    // 退货 2 箱 @120 = 240，优先冲抵原单未结欠款 -> 原单 paid_amount = 240，尚欠 360
+    const ret1 = stockService.returnOrder(outOrder.id, {
+      lines: [{ item_id: item.id, qty: 2, unit_price: 120 }],
+      offset_unpaid: true,
+      note: '外箱破损退2箱',
+    });
+    assert.equal(ret1.returnOrder.order_tag, 'SALES_RETURN');
+    assert.equal(ret1.returnOrder.ref_order_id, outOrder.id);
+    assert.equal(ret1.returnOrder.total_amount, 240);
+    assert.equal(ret1.originalOrder.paid_amount, 240);
+    assert.equal(ret1.originalOrder.payment_status, 'PARTIAL');
+    assert.equal(ret1.originalOrder.returned_qty_by_item?.[item.id], 2);
+    assert.equal(repos.items.findById(item.id)!.current_qty, 7);
+    assert.equal(repos.partners.findAll().find((p) => p.id === customer.id)!.receivable_amount, 360);
+
+    // 看板净销售 = 600 - 240 = 360，净成本 = 400 - 160 = 240，净毛利 = 120
+    const statsAfterRet = repos.orders.getDashboardStats();
+    assert.equal(Number((statsAfterRet.today_sales - statsBefore.today_sales).toFixed(2)), 360);
+    assert.equal(Number((statsAfterRet.today_profit - statsBefore.today_profit).toFixed(2)), 120);
+    assert.equal(
+      Number((statsAfterRet.monthly_profit - statsBefore.monthly_profit).toFixed(2)),
+      120
+    );
+
+    // 剩余可退 3 箱，尝试退 4 箱应被拒绝
+    assert.throws(
+      () =>
+        stockService.returnOrder(outOrder.id, {
+          lines: [{ item_id: item.id, qty: 4, unit_price: 120 }],
+        }),
+      (err: unknown) => err instanceof AppError && err.code === 'EXCEEDS_RETURNABLE_QTY'
+    );
+
+    // 已有退货单后不允许整单作废
+    assert.throws(
+      () => stockService.voidOrder(outOrder.id),
+      (err: unknown) => err instanceof AppError && err.code === 'HAS_LINKED_RETURNS'
+    );
+  });
+
+  it('老客户历史成交价记忆、货品停用与恢复、按客户 FIFO 批量核销及对账汇总单', () => {
+    const customer = stockService.createPartner({ name: '老客户联华超市', type: 'CUSTOMER' });
+    const item = stockService.createItem({
+      name: '客户记忆价香菇',
+      unit: '袋',
+      cost_price: 40,
+      sale_price: 68,
+      initial_qty: 30,
+    });
+
+    // 连开两笔挂账出库单：第 1 单 2 袋 @62 = 124，第 2 单 3 袋 @60 = 180（合计欠款 304）
+    const ord1 = stockService.createOrder({
+      order_type: 'OUT',
+      partner_id: customer.id,
+      payment_mode: 'UNPAID',
+      lines: [{ item_id: item.id, qty: 2, unit_price: 62 }],
+    });
+    const ord2 = stockService.createOrder({
+      order_type: 'OUT',
+      partner_id: customer.id,
+      payment_mode: 'UNPAID',
+      lines: [{ item_id: item.id, qty: 3, unit_price: 60 }],
+    });
+
+    // 客户历史成交价应返回最新一次成交价 60
+    const lastPrices = repos.orders.getPartnerLastPrices(customer.id, 'OUT');
+    const matched = lastPrices.find((p) => p.item_id === item.id);
+    assert.ok(matched);
+    assert.equal(matched.unit_price, 60);
+
+    // FIFO 批量核销 200 元：先结清 ord1 (124 -> PAID)，再部分冲销 ord2 (76 -> PARTIAL)
+    const settleRes = stockService.batchSettlePartner(
+      customer.id,
+      'RECEIVABLE',
+      200,
+      '月底集中打款'
+    );
+    assert.equal(settleRes.settled_amount, 200);
+    assert.equal(settleRes.settled_orders.length, 2);
+    assert.equal(settleRes.settled_orders[0].order_id, ord1.id);
+    assert.equal(settleRes.settled_orders[0].next_status, 'PAID');
+    assert.equal(settleRes.settled_orders[1].order_id, ord2.id);
+    assert.equal(settleRes.settled_orders[1].applied_amount, 76);
+    assert.equal(settleRes.settled_orders[1].next_status, 'PARTIAL');
+    assert.equal(repos.partners.findAll().find((p) => p.id === customer.id)!.receivable_amount, 104);
+
+    // 对账汇总单应准确汇总两笔单据及尚欠 104
+    const statement = repos.orders.getPartnerStatement(customer.id);
+    assert.ok(statement);
+    assert.equal(statement.summary.order_count, 2);
+    assert.equal(statement.summary.sales_total, 304);
+    assert.equal(statement.summary.paid_total, 200);
+    assert.equal(statement.summary.unpaid_total, 104);
+
+    // 货品停用后出现在已停用列表，恢复后回到正常列表
+    repos.items.archive(item.id);
+    assert.ok(repos.items.findAll({ status: 'archived' }).some((i) => i.id === item.id));
+    assert.ok(!repos.items.findAll().some((i) => i.id === item.id));
+    const restored = repos.items.restore(item.id);
+    assert.ok(restored);
+    assert.equal(restored.is_archived, 0);
+    assert.ok(repos.items.findAll().some((i) => i.id === item.id));
+  });
+
+  it('单据/流水分页、经营报表汇总、单据 Excel 导出与服务器本地备份快照管理', async () => {
+    const api = createApiApp(dbManager);
+    const loginRes = await api.request('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'test-pass-1234' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = (await loginRes.json()) as { token: string };
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'X-Requested-With': 'fetch',
+    };
+
+    // 1. 分页查询单据与流水
+    const ordersPage = await api.request('/orders?limit=2&offset=0', { headers: authHeaders });
+    assert.equal(ordersPage.status, 200);
+    const ordersJson = (await ordersPage.json()) as {
+      data: unknown[];
+      total: number;
+      hasMore: boolean;
+    };
+    assert.equal(ordersJson.data.length, 2);
+    assert.ok(ordersJson.total > 2);
+    assert.equal(ordersJson.hasMore, true);
+
+    const movesPage = await api.request('/movements?limit=3&offset=0', { headers: authHeaders });
+    assert.equal(movesPage.status, 200);
+    const movesJson = (await movesPage.json()) as {
+      data: unknown[];
+      total: number;
+      hasMore: boolean;
+    };
+    assert.equal(movesJson.data.length, 3);
+    assert.ok(movesJson.total > 3);
+    assert.equal(movesJson.hasMore, true);
+
+    // 2. 经营分析报表接口
+    const reportRes = await api.request('/reports/summary', { headers: authHeaders });
+    assert.equal(reportRes.status, 200);
+    const reportJson = (await reportRes.json()) as {
+      data: {
+        summary: { net_sales: number; out_orders: number };
+        daily_trend: unknown[];
+        top_items: unknown[];
+      };
+    };
+    assert.ok(reportJson.data.summary.out_orders > 0);
+    assert.ok(reportJson.data.daily_trend.length > 0);
+    assert.ok(reportJson.data.top_items.length > 0);
+
+    // 3. 单据 Excel 导出返回有效 xlsx ZIP 头 (PK)
+    const xlsxRes = await api.request('/orders/export.xlsx', { headers: authHeaders });
+    assert.equal(xlsxRes.status, 200);
+    const xlsxBuf = Buffer.from(await xlsxRes.arrayBuffer());
+    assert.equal(xlsxBuf.subarray(0, 2).toString('utf8'), 'PK');
+
+    // 4. 手动创建本地快照、查询备份状态并安全下载，拒绝路径穿越文件名
+    const snapCreate = await api.request('/backup/snapshot', {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    assert.equal(snapCreate.status, 201);
+    const snapJson = (await snapCreate.json()) as { data: { filename: string } };
+    assert.ok(snapJson.data.filename.startsWith('manual-'));
+
+    const statusRes = await api.request('/backup/status', { headers: authHeaders });
+    assert.equal(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as {
+      data: { snapshots: Array<{ filename: string }>; days_since_backup: number | null };
+    };
+    assert.ok(statusJson.data.snapshots.some((s) => s.filename === snapJson.data.filename));
+    assert.equal(statusJson.data.days_since_backup, 0);
+
+    const dlSnap = await api.request(
+      `/backup/snapshots/${encodeURIComponent(snapJson.data.filename)}`,
+      { headers: authHeaders }
+    );
+    assert.equal(dlSnap.status, 200);
+    const dlBuf = Buffer.from(await dlSnap.arrayBuffer());
+    assert.equal(dlBuf.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
+
+    const badSnap = await api.request('/backup/snapshots/..%2Fsimple-inventory.db', {
+      headers: authHeaders,
+    });
+    assert.equal(badSnap.status, 404);
+  });
 });

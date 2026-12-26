@@ -42,17 +42,33 @@ export const OrderPrintModal: React.FC<OrderPrintModalProps> = ({
 
   if (!order) return null;
 
-  const isOut = order.order_type === 'OUT';
+  const isOut = order.order_type === 'OUT' || order.order_tag === 'SALES_RETURN';
   const docTitle =
-    order.order_type === 'OUT'
-      ? '销售出库单'
-      : order.order_type === 'IN'
-      ? '采购入库单'
-      : order.order_type === 'ADJUST'
-      ? '库存盘点单'
-      : '库内移库单';
+    order.order_tag === 'SALES_RETURN'
+      ? '销售退货单'
+      : order.order_tag === 'PURCHASE_RETURN'
+        ? '采购退货单'
+        : order.order_tag === 'VOID_REVERSAL'
+          ? '红冲冲销单'
+          : order.order_type === 'OUT'
+            ? '销售出库单'
+            : order.order_type === 'IN'
+              ? '采购入库单'
+              : order.order_type === 'ADJUST'
+                ? '库存盘点单'
+                : '库内移库单';
 
-  const unpaid = Math.max(0, Number((order.total_amount - order.paid_amount).toFixed(2)));
+  const linesSubtotal = Number(
+    order.movements.reduce((acc, m) => acc + Number(m.line_amount || 0), 0).toFixed(2)
+  );
+  const adjustmentDiff = Number((linesSubtotal - order.total_amount).toFixed(2));
+  const showRoundingAdjustment =
+    (order.order_type === 'OUT' || order.order_type === 'IN') && Math.abs(adjustmentDiff) >= 0.01;
+
+  const unpaid =
+    order.is_voided === 1
+      ? 0
+      : Math.max(0, Number((order.total_amount - order.paid_amount).toFixed(2)));
   const totalQty = order.movements.reduce((acc, m) => acc + Math.abs(m.qty_change), 0);
 
   const handlePrint = () => {
@@ -163,7 +179,7 @@ export const OrderPrintModal: React.FC<OrderPrintModalProps> = ({
           </div>
         )}
 
-        {/* 单据预览画布（避免手机端 A4 居中裁切左边缘） */}
+        {/* 单据预览画布 */}
         <div className="flex-1 overflow-auto bg-[#EAEDF2] p-3 sm:p-6">
           <div
             id="print-sheet-root"
@@ -176,11 +192,18 @@ export const OrderPrintModal: React.FC<OrderPrintModalProps> = ({
           >
             {/* 抬头 */}
             <div className="text-center border-b border-zinc-900 pb-3">
-              <div className={paperMode === 'A4' ? 'text-xl font-bold tracking-tight' : 'text-base font-bold'}>
+              <div
+                className={
+                  paperMode === 'A4' ? 'text-xl font-bold tracking-tight' : 'text-base font-bold'
+                }
+              >
                 {settings.shop_name || '极简进销存商行'}
               </div>
               <div className="mt-1 text-sm font-semibold tracking-wide text-zinc-700">
                 {docTitle}
+                {order.is_voided === 1 && (
+                  <span className="ml-1.5 text-rose-700">【已作废】</span>
+                )}
               </div>
               {(settings.shop_phone || settings.shop_address) && (
                 <div className="mt-1 text-[11px] text-zinc-500">
@@ -190,6 +213,13 @@ export const OrderPrintModal: React.FC<OrderPrintModalProps> = ({
                 </div>
               )}
             </div>
+
+            {order.is_voided === 1 && (
+              <div className="mt-3 rounded border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+                本单已于 {order.voided_at ? formatDateTime(order.voided_at) : '—'} 作废红冲
+                {order.void_reason ? `（原因：${order.void_reason}）` : ''}，仅供留档核查。
+              </div>
+            )}
 
             {/* 单据元信息 */}
             <div
@@ -292,12 +322,40 @@ export const OrderPrintModal: React.FC<OrderPrintModalProps> = ({
 
             {/* 汇总与结算信息 */}
             <div className="mt-4 border-t border-zinc-900 pt-3 space-y-1.5 text-xs">
+              {showRoundingAdjustment && (
+                <div className="flex items-center justify-between text-zinc-600">
+                  <span>
+                    明细原价合计：
+                    <span className="font-mono tabular-nums text-[#09090B]">
+                      {formatMoney(linesSubtotal)}
+                    </span>
+                  </span>
+                  <span>
+                    {adjustmentDiff > 0 ? '整单抹零 / 优惠' : '整单调价'}：
+                    <span className="font-mono tabular-nums font-medium text-[#09090B]">
+                      {adjustmentDiff > 0
+                        ? `-${formatMoney(adjustmentDiff)}`
+                        : `+${formatMoney(Math.abs(adjustmentDiff))}`}
+                    </span>
+                  </span>
+                </div>
+              )}
+
               <div className="flex items-center justify-between">
                 <span className="text-zinc-600">
-                  合计件数：<span className="font-mono font-medium text-[#09090B]">{formatNumber(totalQty)}</span>（共 {order.movements.length} 项）
+                  合计件数：
+                  <span className="font-mono font-medium text-[#09090B]">
+                    {formatNumber(totalQty)}
+                  </span>
+                  （共 {order.movements.length} 项）
                 </span>
                 <span className="text-sm font-bold font-mono tabular-nums">
-                  总金额：{formatMoney(order.total_amount)}
+                  {order.order_tag === 'SALES_RETURN' || order.order_tag === 'PURCHASE_RETURN'
+                    ? '退货总额'
+                    : showRoundingAdjustment
+                      ? '折后应收'
+                      : '总金额'}
+                  ：{formatMoney(order.total_amount)}
                 </span>
               </div>
 

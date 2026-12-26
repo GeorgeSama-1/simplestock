@@ -11,6 +11,7 @@ export interface MovementFilter {
   endDate?: string;
   q?: string;
   limit?: number;
+  offset?: number;
 }
 
 export interface CreateMovementRecord {
@@ -144,8 +145,10 @@ export class MovementRepository {
       .all(orderId) as unknown as StockMovement[];
   }
 
-  findAll(filter: MovementFilter = {}): StockMovement[] {
-    const db = this.dbManager.getConnection();
+  private buildWhere(filter: MovementFilter): {
+    whereSql: string;
+    params: Array<string | number>;
+  } {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
@@ -193,7 +196,14 @@ export class MovementRepository {
     }
 
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const limitSql = filter.limit ? `LIMIT ${Math.max(1, Math.min(2000, filter.limit))}` : 'LIMIT 500';
+    return { whereSql, params };
+  }
+
+  findAll(filter: MovementFilter = {}): StockMovement[] {
+    const db = this.dbManager.getConnection();
+    const { whereSql, params } = this.buildWhere(filter);
+    const limit = filter.limit ? Math.max(1, Math.min(2000, filter.limit)) : 500;
+    const offset = filter.offset && filter.offset > 0 ? Math.floor(filter.offset) : 0;
 
     return db
       .prepare(
@@ -212,9 +222,61 @@ export class MovementRepository {
         LEFT JOIN locations l ON l.id = m.location_id
         ${whereSql}
         ORDER BY m.created_at DESC, m.id DESC
-        ${limitSql}
+        LIMIT ? OFFSET ?
       `
       )
-      .all(...params) as unknown as StockMovement[];
+      .all(...params, limit, offset) as unknown as StockMovement[];
+  }
+
+  findAllWithTotal(filter: MovementFilter = {}): {
+    rows: StockMovement[];
+    total: number;
+    hasMore: boolean;
+  } {
+    const db = this.dbManager.getConnection();
+    const { whereSql, params } = this.buildWhere(filter);
+    const limit = filter.limit ? Math.max(1, Math.min(2000, filter.limit)) : 100;
+    const offset = filter.offset && filter.offset > 0 ? Math.floor(filter.offset) : 0;
+
+    const countRow = db
+      .prepare(
+        `
+        SELECT COUNT(*) AS cnt
+        FROM stock_movements m
+        LEFT JOIN stock_orders o ON o.id = m.order_id
+        JOIN items i ON i.id = m.item_id
+        ${whereSql}
+      `
+      )
+      .get(...params) as { cnt: number };
+    const total = Number(countRow?.cnt || 0);
+
+    const rows = db
+      .prepare(
+        `
+        SELECT
+          m.*,
+          o.order_no,
+          i.name AS item_name,
+          i.sku_code,
+          i.spec,
+          i.unit,
+          l.name AS location_name
+        FROM stock_movements m
+        LEFT JOIN stock_orders o ON o.id = m.order_id
+        JOIN items i ON i.id = m.item_id
+        LEFT JOIN locations l ON l.id = m.location_id
+        ${whereSql}
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT ? OFFSET ?
+      `
+      )
+      .all(...params, limit, offset) as unknown as StockMovement[];
+
+    return {
+      rows,
+      total,
+      hasMore: offset + rows.length < total,
+    };
   }
 }

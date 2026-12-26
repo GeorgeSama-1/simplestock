@@ -151,4 +151,26 @@ export class SettingsRepository {
       return nextVersion;
     });
   }
+
+  getLastBackupAt(): string | null {
+    const db = this.dbManager.getConnection();
+    const row = db
+      .prepare('SELECT value FROM app_settings WHERE key = ?')
+      .get('last_backup_at') as { value: string } | undefined;
+    const val = row?.value?.trim();
+    return val ? val : null;
+  }
+
+  setLastBackupAt(isoTimestamp?: string): string {
+    const ts = isoTimestamp || new Date().toISOString();
+    const db = this.dbManager.getConnection();
+    db.prepare(`
+      INSERT INTO app_settings (key, value, updated_at)
+      VALUES ('last_backup_at', ?, datetime('now', 'localtime'))
+      ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_at = datetime('now', 'localtime')
+    `).run(ts);
+    return ts;
+  }
 }

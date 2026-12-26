@@ -14,10 +14,15 @@ interface LedgerPageProps {
   privacyMode: boolean;
 }
 
+const PAGE_SIZE = 100;
+
 export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
   const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [locations, setLocations] = useState<Location[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const [query, setQuery] = useState('');
   const [moveType, setMoveType] = useState<OrderType | 'ALL'>('ALL');
@@ -29,25 +34,39 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
     void api.getLocations().then(setLocations);
   }, []);
 
-  const loadMovements = useCallback(async () => {
-    setLoading(true);
-    try {
-      const list = await api.getMovements({
-        q: query || undefined,
-        moveType,
-        locationId: locationId || undefined,
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
-        limit: 500,
-      });
-      setMovements(list);
-    } finally {
-      setLoading(false);
-    }
-  }, [query, moveType, locationId, startDate, endDate]);
+  const loadMovements = useCallback(
+    async (offset = 0) => {
+      if (offset === 0) {
+        setLoading(true);
+      } else {
+        setLoadingMore(true);
+      }
+      try {
+        const res = await api.getMovementsPage({
+          q: query || undefined,
+          moveType,
+          locationId: locationId || undefined,
+          startDate: startDate || undefined,
+          endDate: endDate || undefined,
+          limit: PAGE_SIZE,
+          offset,
+        });
+        setMovements((prev) => (offset === 0 ? res.data : [...prev, ...res.data]));
+        setTotal(res.total);
+        setHasMore(res.hasMore);
+      } finally {
+        if (offset === 0) {
+          setLoading(false);
+        } else {
+          setLoadingMore(false);
+        }
+      }
+    },
+    [query, moveType, locationId, startDate, endDate]
+  );
 
   useEffect(() => {
-    const t = setTimeout(() => void loadMovements(), 100);
+    const t = setTimeout(() => void loadMovements(0), 100);
     return () => clearTimeout(t);
   }, [loadMovements]);
 
@@ -80,7 +99,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
             变动明细
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            所有卖货、进货和盘点记录都在这里 · 当前显示 {movements.length} 条
+            所有卖货、进货和盘点记录都在这里 · 已加载 {movements.length} / 共 {total} 条
           </p>
         </div>
         <button
@@ -316,6 +335,25 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ privacyMode }) => {
                   })}
                 </tbody>
               </table>
+            </div>
+            {/* 底部加载更多 */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-[#EEF0F4] bg-[#FAFBFC] px-4 py-2.5 text-xs text-slate-500">
+              <span>
+                已加载 <span className="font-mono font-medium text-[#111318]">{movements.length}</span> / 共{' '}
+                <span className="font-mono font-medium text-[#111318]">{total}</span> 条库存流水
+              </span>
+              {hasMore && (
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => void loadMovements(movements.length)}
+                  className="btn-secondary rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                >
+                  {loadingMore
+                    ? '加载中...'
+                    : `加载更多（还剩 ${Math.max(0, total - movements.length)} 条）`}
+                </button>
+              )}
             </div>
           </>
         )}

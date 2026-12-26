@@ -63,6 +63,7 @@ export class PartnerRepository {
             FROM stock_orders o
             WHERE o.partner_id = p.id
               AND o.order_type = 'OUT'
+              AND COALESCE(o.is_voided, 0) = 0
               AND o.payment_status IN ('UNPAID', 'PARTIAL')
           ), 0) AS receivable_amount,
           COALESCE((
@@ -70,12 +71,14 @@ export class PartnerRepository {
             FROM stock_orders o
             WHERE o.partner_id = p.id
               AND o.order_type = 'IN'
+              AND COALESCE(o.is_voided, 0) = 0
               AND o.payment_status IN ('UNPAID', 'PARTIAL')
           ), 0) AS payable_amount,
           COALESCE((
             SELECT COUNT(*)
             FROM stock_orders o
             WHERE o.partner_id = p.id
+              AND COALESCE(o.is_voided, 0) = 0
           ), 0) AS order_count
         FROM partners p
         ${whereSql}

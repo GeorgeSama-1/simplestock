@@ -10,6 +10,15 @@ export interface DatabaseOptions {
   dbPath?: string;
 }
 
+export interface BackupSnapshotInfo {
+  filename: string;
+  size: number;
+  created_at: string;
+  kind: 'auto' | 'manual' | 'pre-restore';
+}
+
+const SAFE_BACKUP_FILENAME_RE = /^[a-zA-Z0-9._-]+\.db$/;
+
 export class DatabaseManager {
   private db: DatabaseSync | null = null;
   public readonly dataDir: string;
@@ -213,6 +222,11 @@ export class DatabaseManager {
     this.ensureColumn('items', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('partners', 'pinyin_full', "TEXT DEFAULT ''");
     this.ensureColumn('partners', 'pinyin_initials', "TEXT DEFAULT ''");
+    this.ensureColumn('stock_orders', 'is_voided', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('stock_orders', 'void_reason', "TEXT DEFAULT ''");
+    this.ensureColumn('stock_orders', 'voided_at', "TEXT DEFAULT ''");
+    this.ensureColumn('stock_orders', 'ref_order_id', 'INTEGER REFERENCES stock_orders(id) ON DELETE SET NULL');
+    this.ensureColumn('stock_orders', 'order_tag', "TEXT DEFAULT ''");
 
     // 冷启动默认仅在库区为空时创建「默认库区」，不自动写入演示数据
     const locCount = db.prepare('SELECT COUNT(*) AS cnt FROM locations').get() as { cnt: number };
@@ -261,6 +275,112 @@ export class DatabaseManager {
     // VACUUM INTO accepts a SQL string literal; path is strictly server-generated inside tmpDir
     const escapedPath = targetPath.replace(/'/g, "''");
     db.exec(`VACUUM INTO '${escapedPath}'`);
+    return targetPath;
+  }
+
+  public listBackups(): BackupSnapshotInfo[] {
+    this.ensureDirectories();
+    let entries: string[] = [];
+    try {
+      entries = fs.readdirSync(this.backupsDir);
+    } catch {
+      return [];
+    }
+
+    const list: BackupSnapshotInfo[] = [];
+    for (const filename of entries) {
+      if (!SAFE_BACKUP_FILENAME_RE.test(filename)) continue;
+      const fullPath = path.resolve(this.backupsDir, filename);
+      if (!fullPath.startsWith(this.backupsDir + path.sep)) continue;
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) continue;
+        const kind: BackupSnapshotInfo['kind'] = filename.startsWith('auto-')
+          ? 'auto'
+          : filename.startsWith('pre-restore-')
+            ? 'pre-restore'
+            : 'manual';
+        list.push({
+          filename,
+          size: stat.size,
+          created_at: stat.mtime.toISOString(),
+          kind,
+        });
+      } catch {
+        // ignore unreadable file
+      }
+    }
+
+    return list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+
+  public createNamedBackup(prefix: 'auto' | 'manual'): BackupSnapshotInfo {
+    this.ensureDirectories();
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = `${prefix}-${stamp}-${crypto.randomUUID().slice(0, 4)}.db`;
+    const targetPath = path.resolve(this.backupsDir, filename);
+    if (!targetPath.startsWith(this.backupsDir + path.sep)) {
+      throw new Error('Invalid backup path');
+    }
+    const escapedPath = targetPath.replace(/'/g, "''");
+    this.getConnection().exec(`VACUUM INTO '${escapedPath}'`);
+    const stat = fs.statSync(targetPath);
+    return {
+      filename,
+      size: stat.size,
+      created_at: stat.mtime.toISOString(),
+      kind: prefix,
+    };
+  }
+
+  public createAutoBackupIfDue(intervalHours = 24, keepAuto = 7): BackupSnapshotInfo | null {
+    try {
+      const db = this.getConnection();
+      const hasData = db
+        .prepare(
+          'SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM stock_orders) AS total'
+        )
+        .get() as { total: number };
+      if (!hasData || Number(hasData.total || 0) === 0) {
+        return null;
+      }
+
+      const existing = this.listBackups().filter((b) => b.kind === 'auto');
+      if (existing.length > 0) {
+        const latestMs = Date.parse(existing[0].created_at);
+        if (!Number.isNaN(latestMs) && Date.now() - latestMs < intervalHours * 3600 * 1000) {
+          return null;
+        }
+      }
+
+      const created = this.createNamedBackup('auto');
+      const allAuto = this.listBackups().filter((b) => b.kind === 'auto');
+      for (const stale of allAuto.slice(keepAuto)) {
+        const p = this.resolveBackupFilePath(stale.filename);
+        if (p) {
+          try {
+            fs.unlinkSync(p);
+          } catch {
+            // ignore cleanup error
+          }
+        }
+      }
+      return created;
+    } catch {
+      return null;
+    }
+  }
+
+  public resolveBackupFilePath(filename: string): string | null {
+    if (!SAFE_BACKUP_FILENAME_RE.test(filename)) return null;
+    const targetPath = path.resolve(this.backupsDir, filename);
+    if (!targetPath.startsWith(this.backupsDir + path.sep)) return null;
+    if (!fs.existsSync(targetPath)) return null;
+    try {
+      if (!fs.statSync(targetPath).isFile()) return null;
+    } catch {
+      return null;
+    }
     return targetPath;
   }
 

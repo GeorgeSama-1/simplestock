@@ -112,6 +112,30 @@ const paymentCreateSchema = z.object({
   note: z.string().max(200).optional(),
 });
 
+const voidOrderSchema = z.object({
+  reason: z.string().max(200).optional(),
+});
+
+const returnOrderSchema = z.object({
+  lines: z
+    .array(
+      z.object({
+        item_id: z.number().int().positive(),
+        qty: z.number().positive('退货数量必须大于 0'),
+        unit_price: z.number().min(0).optional(),
+      })
+    )
+    .min(1, '请至少选择一行退货商品'),
+  offset_unpaid: z.boolean().optional(),
+  note: z.string().max(300).optional(),
+});
+
+const batchSettleSchema = z.object({
+  direction: z.enum(['RECEIVABLE', 'PAYABLE']),
+  amount: z.number().positive('核销金额必须大于 0'),
+  note: z.string().max(200).optional(),
+});
+
 const settingsUpdateSchema = z.object({
   shop_name: z.string().trim().min(1).max(100).optional(),
   shop_phone: z.string().max(50).optional(),
@@ -474,23 +498,63 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     return c.json({ ok: true, token: result.token, mode: result.mode });
   });
 
-  // 1. 概览统计
+  // 1. 概览统计与经营报表
+  const computeBackupMeta = () => {
+    const lastBackupAt = repos.settings.getLastBackupAt();
+    const snapshots = dbManager.listBackups();
+    let daysSinceBackup: number | null = null;
+    if (lastBackupAt) {
+      const ms = Date.parse(lastBackupAt);
+      if (!Number.isNaN(ms)) {
+        daysSinceBackup = Math.max(0, Math.floor((Date.now() - ms) / (24 * 3600 * 1000)));
+      }
+    }
+    return {
+      last_backup_at: lastBackupAt,
+      days_since_backup: daysSinceBackup,
+      snapshot_count: snapshots.length,
+      snapshots,
+    };
+  };
+
   api.get('/dashboard', (c) => {
     const stats = repos.orders.getDashboardStats();
     const todayOutOrders = repos.orders.findAll({
       orderType: 'OUT',
       startDate: stats.today_date,
       endDate: stats.today_date,
+      includeVoided: false,
       limit: 50,
     });
     const lowStockItems = repos.items.findLowStockAlerts(15);
     const recentOrders = repos.orders.findAll({ limit: 10 });
+    const backupMeta = computeBackupMeta();
     return c.json({
       stats,
       todayOutOrders,
       lowStockItems,
       recentOrders,
+      backup: {
+        last_backup_at: backupMeta.last_backup_at,
+        days_since_backup: backupMeta.days_since_backup,
+        snapshot_count: backupMeta.snapshot_count,
+      },
     });
+  });
+
+  api.get('/reports/summary', (c) => {
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+    const rawStart = (c.req.query('startDate') || '').trim();
+    const rawEnd = (c.req.query('endDate') || '').trim();
+    const startDate = dateRe.test(rawStart) ? rawStart : monthStart;
+    const endDate = dateRe.test(rawEnd) ? rawEnd : today;
+    const summary = repos.orders.getReportSummary(startDate, endDate);
+    return c.json({ data: summary });
   });
 
   // 2. 库区管理
@@ -569,6 +633,33 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     return c.json({ ok: true });
   });
 
+  api.get('/partners/:id/last-prices', (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的往来单位 ID');
+    const rawType = c.req.query('orderType');
+    const orderType = rawType === 'IN' ? 'IN' : 'OUT';
+    return c.json({ data: repos.orders.getPartnerLastPrices(id, orderType) });
+  });
+
+  api.get('/partners/:id/statement', (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的往来单位 ID');
+    const startDate = c.req.query('startDate') || undefined;
+    const endDate = c.req.query('endDate') || undefined;
+    const onlyUnpaid = c.req.query('onlyUnpaid') === '1';
+    const statement = repos.orders.getPartnerStatement(id, startDate, endDate, onlyUnpaid);
+    if (!statement) throw new AppError(404, 'PARTNER_NOT_FOUND', '往来单位不存在');
+    return c.json({ data: statement });
+  });
+
+  api.post('/partners/:id/settle', async (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的往来单位 ID');
+    const body = batchSettleSchema.parse(await c.req.json());
+    const result = stockService.batchSettlePartner(id, body.direction, body.amount, body.note);
+    return c.json({ data: result });
+  });
+
   // 4. 商品档案管理
   api.get('/items/categories', (c) => {
     return c.json({ data: repos.items.getCategories() });
@@ -624,7 +715,8 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
       locationIdRaw !== undefined && locationIdRaw !== ''
         ? Number.parseInt(locationIdRaw, 10)
         : undefined;
-    const status = (c.req.query('status') as 'all' | 'low' | 'out' | 'normal') || 'all';
+    const status =
+      (c.req.query('status') as 'all' | 'low' | 'out' | 'normal' | 'archived') || 'all';
     const includeArchived = c.req.query('includeArchived') === '1';
 
     const items = repos.items.findAll({
@@ -634,7 +726,8 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
       status,
       includeArchived,
     });
-    return c.json({ data: items });
+    const archivedCount = repos.items.countArchived();
+    return c.json({ data: items, archivedCount });
   });
 
   api.get('/items/:id', (c) => {
@@ -660,6 +753,14 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     return c.json({ data: updated });
   });
 
+  api.put('/items/:id/restore', (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的商品 ID');
+    const restored = repos.items.restore(id);
+    if (!restored) throw new AppError(404, 'ITEM_NOT_FOUND', '商品不存在');
+    return c.json({ data: restored });
+  });
+
   api.delete('/items/:id', (c) => {
     const id = parsePositiveInt(c.req.param('id'));
     if (!id) throw new AppError(400, 'INVALID_ID', '无效的商品 ID');
@@ -669,9 +770,9 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
   });
 
   // 5. 出入库单据与核销
-  api.get('/orders', (c) => {
+  api.get('/orders/export.xlsx', (c) => {
+    const hideCost = c.req.query('hideCost') === '1';
     const partnerIdRaw = c.req.query('partnerId');
-    const limitRaw = c.req.query('limit');
     const orders = repos.orders.findAll({
       orderType: (c.req.query('orderType') as OrderType | 'ALL') || 'ALL',
       paymentStatus: (c.req.query('paymentStatus') as PaymentStatus | 'ALL' | 'OPEN') || 'ALL',
@@ -679,9 +780,36 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
       startDate: c.req.query('startDate'),
       endDate: c.req.query('endDate'),
       q: c.req.query('q'),
-      limit: limitRaw ? Number.parseInt(limitRaw, 10) : undefined,
+      limit: 1000,
     });
-    return c.json({ data: orders });
+    const buf = excelService.buildOrdersExportBuffer(orders, hideCost);
+    const ymd = new Date().toISOString().slice(0, 10);
+    return new Response(new Uint8Array(buf), {
+      headers: {
+        'Content-Type':
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="orders-${ymd}.xlsx"`,
+      },
+    });
+  });
+
+  api.get('/orders', (c) => {
+    const partnerIdRaw = c.req.query('partnerId');
+    const limitRaw = c.req.query('limit');
+    const offsetRaw = c.req.query('offset');
+    const includeVoidedRaw = c.req.query('includeVoided');
+    const result = repos.orders.findAllWithTotal({
+      orderType: (c.req.query('orderType') as OrderType | 'ALL') || 'ALL',
+      paymentStatus: (c.req.query('paymentStatus') as PaymentStatus | 'ALL' | 'OPEN') || 'ALL',
+      partnerId: partnerIdRaw ? Number.parseInt(partnerIdRaw, 10) : undefined,
+      startDate: c.req.query('startDate'),
+      endDate: c.req.query('endDate'),
+      q: c.req.query('q'),
+      includeVoided: includeVoidedRaw === '0' ? false : true,
+      limit: limitRaw ? Number.parseInt(limitRaw, 10) : 50,
+      offset: offsetRaw ? Number.parseInt(offsetRaw, 10) : 0,
+    });
+    return c.json({ data: result.rows, total: result.total, hasMore: result.hasMore });
   });
 
   api.get('/orders/:id', (c) => {
@@ -704,6 +832,28 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     const body = paymentCreateSchema.parse(await c.req.json());
     const updated = stockService.recordPayment(id, body.amount, body.note);
     return c.json({ data: updated });
+  });
+
+  api.post('/orders/:id/void', async (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的单据 ID');
+    let rawBody: unknown = {};
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      rawBody = {};
+    }
+    const body = voidOrderSchema.parse(rawBody);
+    const result = stockService.voidOrder(id, body.reason || '');
+    return c.json({ data: result });
+  });
+
+  api.post('/orders/:id/return', async (c) => {
+    const id = parsePositiveInt(c.req.param('id'));
+    if (!id) throw new AppError(400, 'INVALID_ID', '无效的单据 ID');
+    const body = returnOrderSchema.parse(await c.req.json());
+    const result = stockService.returnOrder(id, body);
+    return c.json({ data: result }, 201);
   });
 
   // 6. 库存流水记录（只读）
@@ -735,16 +885,18 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     const itemIdRaw = c.req.query('itemId');
     const locationIdRaw = c.req.query('locationId');
     const limitRaw = c.req.query('limit');
-    const movements = repos.movements.findAll({
+    const offsetRaw = c.req.query('offset');
+    const result = repos.movements.findAllWithTotal({
       itemId: itemIdRaw ? Number.parseInt(itemIdRaw, 10) : undefined,
       moveType: (c.req.query('moveType') as OrderType | 'ALL') || 'ALL',
       locationId: locationIdRaw ? Number.parseInt(locationIdRaw, 10) : undefined,
       startDate: c.req.query('startDate'),
       endDate: c.req.query('endDate'),
       q: c.req.query('q'),
-      limit: limitRaw ? Number.parseInt(limitRaw, 10) : 300,
+      limit: limitRaw ? Number.parseInt(limitRaw, 10) : 100,
+      offset: offsetRaw ? Number.parseInt(offsetRaw, 10) : 0,
     });
-    return c.json({ data: movements });
+    return c.json({ data: result.rows, total: result.total, hasMore: result.hasMore });
   });
 
   // 7. 基础设置
@@ -758,11 +910,38 @@ export function createApiApp(dbManager: DatabaseManager): Hono {
     return c.json({ data: updated });
   });
 
-  // 8. 平滑迁移中心：SQLite VACUUM INTO 备份导出 & 校验恢复
+  // 8. 平滑迁移中心：SQLite VACUUM INTO 备份导出、本地快照管理 & 校验恢复
+  api.get('/backup/status', (c) => {
+    return c.json({ data: computeBackupMeta() });
+  });
+
+  api.post('/backup/snapshot', (c) => {
+    const snapshot = dbManager.createNamedBackup('manual');
+    repos.settings.setLastBackupAt(snapshot.created_at);
+    return c.json({ data: snapshot }, 201);
+  });
+
+  api.get('/backup/snapshots/:filename', (c) => {
+    const filename = c.req.param('filename');
+    const fullPath = dbManager.resolveBackupFilePath(filename);
+    if (!fullPath) {
+      throw new AppError(404, 'SNAPSHOT_NOT_FOUND', '备份快照文件不存在');
+    }
+    const fileBuffer = fs.readFileSync(fullPath);
+    return new Response(new Uint8Array(fileBuffer), {
+      headers: {
+        'Content-Type': 'application/x-sqlite3',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  });
+
   api.get('/backup/export', () => {
     const snapshotPath = dbManager.createBackupSnapshot();
     try {
       const fileBuffer = fs.readFileSync(snapshotPath);
+      repos.settings.setLastBackupAt();
       const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
       return new Response(new Uint8Array(fileBuffer), {
         headers: {

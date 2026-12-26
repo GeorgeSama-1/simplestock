@@ -79,6 +79,15 @@ export async function startServer(options: ServerOptions = {}) {
     ? new DatabaseManager({ dataDir: options.dataDir })
     : getDatabaseManager();
 
+  // 自动每日本地快照（有业务数据时每 24 小时生成一份，保留最近 7 份）
+  dbManager.createAutoBackupIfDue(24, 7);
+  const backupTimer = setInterval(() => {
+    dbManager.createAutoBackupIfDue(24, 7);
+  }, 6 * 3600 * 1000);
+  if (typeof backupTimer.unref === 'function') {
+    backupTimer.unref();
+  }
+
   const clientDistDir = path.resolve(
     options.clientDistDir || path.resolve(process.cwd(), 'client', 'dist')
   );
